@@ -7,6 +7,8 @@ __pycache__/
 .venv/
 venv/
 backend/board-config/hosts.json
+backend/board-config/hosts.json.lock
+backend/board-config/.hosts-*.json
 
 # Frontend
 node_modules/
@@ -20,3 +22,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# ключ агента, полученный при привязке к серверу
+integration_FGPA/agent-token
+integration_FGPA/data/

@@ -91,6 +91,28 @@ def test_login_ok(monkeypatch):
     assert journal[3] is None  # TestClient — не IP-адрес, в журнал без адреса
 
 
+@pytest.mark.parametrize("typed", ["test_user@tpu.ru", " Test_User@TPU.RU ", "test_user"])
+def test_login_by_tpu_email(monkeypatch, typed):
+    """Почта @tpu.ru целиком или без домена — один и тот же пользователь (логин test_user)."""
+    conn = user_row()
+    use_db(monkeypatch, conn, auth)
+    assert client.post("/login", json={"login": typed, "password": PASSWORD}).status_code == 200
+    select = next(p for s, p in conn.queries if s.startswith("SELECT user_id"))
+    assert select == ("test_user",)
+
+
+@pytest.mark.parametrize("typed", ["ivanov@gmail.com", "ivanov@tpu.ru.evil.com", "@tpu.ru", "iva nov", "a@b@tpu.ru"])
+def test_login_rejects_other_emails(monkeypatch, typed):
+    """Не почта @tpu.ru — как неверный пароль: то же сообщение, неудача в журнале и счётчике."""
+    conn = user_row()
+    use_db(monkeypatch, conn, auth)
+    r = client.post("/login", json={"login": typed, "password": PASSWORD})
+    assert r.status_code == 401 and r.json()["detail"] == "Неверный адрес электронной почты или пароль."
+    assert not any(s.startswith("SELECT") for s, _ in conn.queries)   # пользователя не ищем
+    [journal] = [p for s, p in conn.queries if s.startswith("INSERT INTO login_log")]
+    assert journal[1:3] == (typed.strip().lower(), "failed")
+
+
 def test_failed_login_goes_to_journal(monkeypatch):
     conn = user_row()
     use_db(monkeypatch, conn, auth)
@@ -125,7 +147,7 @@ def test_login_same_error_for_wrong_password_and_unknown_user(monkeypatch):
 def test_login_inactive_user(monkeypatch):
     use_db(monkeypatch, user_row(is_active=False), auth)
     r = client.post("/login", json={"login": "test_user", "password": PASSWORD})
-    assert r.status_code == 403
+    assert r.status_code == 401 and r.json()["detail"] == "Неверный адрес электронной почты или пароль."
 
 
 def test_login_rate_limit(monkeypatch):

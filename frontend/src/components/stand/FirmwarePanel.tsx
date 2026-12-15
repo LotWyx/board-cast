@@ -1,9 +1,7 @@
-import { Check, ChevronDown, History, ScrollText, X, Zap } from 'lucide-react';
+import { Check, History, ScrollText, X, Zap } from 'lucide-react';
 import { Button, IconButton } from '../ui/Button';
 import { Card, CardHeader } from '../ui/Card';
-import { CodeTag } from '../ui/CodeTag';
 import { FileDropzone } from './FileDropzone';
-import { FIRMWARE_EXT, FIRMWARE_MAX_MB } from '../../lib/firmware';
 import { formatMb } from '../../lib/format';
 import { cn } from '../../lib/cn';
 import type { FlashStatus } from '../../lib/flashReducer';
@@ -43,26 +41,16 @@ export function FirmwarePanel({
 
   return (
     <Card aria-labelledby="firmware-title" className="flex flex-col gap-4">
-      <CardHeader
-        title="Прошивка"
-        titleId="firmware-title"
-        aside={
-          <CodeTag>
-            {FIRMWARE_EXT} · до {FIRMWARE_MAX_MB} МБ
-          </CodeTag>
-        }
-      />
+      <CardHeader title="Прошивка" titleId="firmware-title" />
 
-      {status === 'success' && (
-        <ResultBanner tone="success" title="Плата прошита" actionLabel="Открыть лог" onAction={() => onShowLog()} />
-      )}
+      {status === 'success' && <ResultBanner tone="success" title="Прошивка выполнена" description={firmware?.name} mono />}
       {status === 'error' && (
         <ResultBanner
           tone="error"
           title="Ошибка прошивки"
-          description={error?.message ?? 'Проверьте модель ПЛИС'}
+          description={error?.message ?? 'Проверьте соответствие модели ПЛИС.'}
           code={error?.code}
-          actionLabel="Показать в логе"
+          actionLabel="Перейти к ошибке в журнале"
           onAction={() => onShowLog(error?.index)}
         />
       )}
@@ -74,16 +62,15 @@ export function FirmwarePanel({
           <>
             <FileDropzone onFile={onUpload} uploading={status === 'uploading'} disabled={disabled} />
             {recent.length > 0 && <RecentList items={recent} onSelect={onSelect} disabled={disabled || status === 'uploading'} />}
-            <SofHint />
           </>
         ))}
 
       {finished ? (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           <Button size="lg" fullWidth onClick={onFlash} disabled={disabled}>
-            {status === 'success' ? 'Прошить снова' : 'Повторить'}
+            {status === 'success' ? 'Прошить повторно' : 'Повторить прошивку'}
           </Button>
-          <Button variant="muted" size="md" fullWidth onClick={onClear} disabled={disabled}>
+          <Button variant="outline" size="lg" fullWidth onClick={onClear} disabled={disabled}>
             Выбрать другой файл
           </Button>
         </div>
@@ -95,7 +82,7 @@ export function FirmwarePanel({
           disabled={!firmware || flashing || disabled}
           leftIcon={!flashing && firmware ? <Zap className="size-5" /> : undefined}
         >
-          {flashing ? 'Идёт прошивка…' : 'Прошить плату'}
+          {flashing ? 'Выполняется прошивка…' : 'Прошить плату'}
         </Button>
       )}
     </Card>
@@ -172,60 +159,46 @@ interface ResultBannerProps {
   description?: string;
   /** Код ошибки quartus_pgm, например 209053 */
   code?: string;
-  actionLabel: string;
-  onAction: () => void;
+  /** Ссылка под заголовком; у успешной прошивки её нет */
+  actionLabel?: string;
+  onAction?: () => void;
+  /** описание — имя файла: моноширинным, как в строке выбранного файла */
+  mono?: boolean;
 }
 
-function ResultBanner({ tone, title, description, code, actionLabel, onAction }: ResultBannerProps) {
+function ResultBanner({ tone, title, description, code, actionLabel, onAction, mono = false }: ResultBannerProps) {
   const ok = tone === 'success';
+  // та же форма, что у строки выбранного файла: серая подложка, плитка 48×48 слева
   return (
-    <div role="status" className={cn('flex items-start gap-3.5 rounded-panel p-4', ok ? 'bg-brand-soft' : 'bg-danger-soft')}>
+    <div role="status" className="flex items-start gap-3 rounded-panel bg-surface p-2 pr-3">
       <span
         aria-hidden
         className={cn(
-          'inline-flex size-11 shrink-0 items-center justify-center rounded-full',
-          ok ? 'bg-brand text-ink' : 'bg-danger text-white',
+          'inline-flex size-12 shrink-0 items-center justify-center rounded-[14px]',
+          ok ? 'bg-[radial-gradient(100%_100%_at_0%_0%,#245c33,var(--color-night))] text-brand-light' : 'bg-danger text-white',
         )}
       >
-        {ok ? <Check className="size-5" strokeWidth={2.5} /> : <X className="size-5" strokeWidth={2.5} />}
+        {ok ? <Check className="size-6" strokeWidth={2.25} /> : <X className="size-6" strokeWidth={2.25} />}
       </span>
-      <div className="min-w-0 flex-1">
-        <p className={cn('text-[17px] font-bold leading-6', ok ? 'text-brand-text' : 'text-danger')}>{title}</p>
+      <div className={cn('min-w-0 flex-1', actionLabel ? 'py-0.5' : 'self-center')}>
+        <p className={cn('text-[15px] font-semibold leading-6', ok ? 'text-ink' : 'text-danger')}>{title}</p>
         {description && (
-          <p className="mt-0.5 text-[15px] leading-5 text-ink [overflow-wrap:anywhere]">
+          <p className={cn('text-sm leading-5 text-ink [overflow-wrap:anywhere]', mono && 'font-mono text-muted')}>
             {description}
             {code && <span className="ml-1.5 font-mono text-[13px] text-muted">#{code}</span>}
           </p>
         )}
-        <button
-          type="button"
-          onClick={onAction}
-          className={cn(
-            'focus-ring -ml-1 mt-1 inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-sm font-semibold underline-offset-4 transition-all duration-200 hover:underline',
-            ok ? 'text-brand-text' : 'text-danger',
-          )}
-        >
-          <ScrollText className="size-4" aria-hidden />
-          {actionLabel}
-        </button>
+        {actionLabel && (
+          <button
+            type="button"
+            onClick={onAction}
+            className="focus-ring -ml-1 inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-sm font-medium text-muted underline-offset-4 transition-colors duration-200 hover:text-ink hover:underline"
+          >
+            <ScrollText className="size-4" aria-hidden />
+            {actionLabel}
+          </button>
+        )}
       </div>
     </div>
-  );
-}
-
-/** Подсказка для первокурсников: откуда брать файл прошивки */
-function SofHint() {
-  return (
-    <details className="group rounded-2xl text-sm text-muted">
-      <summary className="focus-ring inline-flex min-h-9 cursor-pointer list-none items-center gap-1 rounded-lg px-1 font-semibold text-ink transition-colors duration-200 hover:text-brand-text [&::-webkit-details-marker]:hidden">
-        Где найти файл .sof?
-        <ChevronDown className="size-4 transition-transform duration-200 group-open:rotate-180" aria-hidden />
-      </summary>
-      <p className="mt-1 px-1 leading-5">
-        Скомпилируйте проект в Quartus Prime — файл появится в папке проекта:{' '}
-        <span className="font-mono text-[13px] text-ink">output_files/&lt;имя_проекта&gt;.sof</span>.
-        Можно перетащить его прямо на страницу.
-      </p>
-    </details>
   );
 }

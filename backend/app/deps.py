@@ -108,13 +108,23 @@ def get_board_session(user: CurrentUser = Depends(get_current_user)) -> ActiveBo
                 "SELECT bs.board_session_id, bs.board_id, b.board_code, bs.expires_at, "
                 "EXTRACT(EPOCH FROM (bs.expires_at - now()))::int "
                 "FROM board_sessions bs JOIN boards b ON b.board_id = bs.board_id "
-                "WHERE bs.user_id = %s AND bs.expires_at > now() AND b.is_available AND b.is_enabled",
+                "WHERE bs.user_id = %s AND bs.expires_at > now() AND b.is_available",
                 (user.user_id,),
             ).fetchone()
     except psycopg.Error:
         log.exception("Ошибка БД при проверке сессии платы")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База данных недоступна")
 
-    if row is None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Сначала подключитесь к плате")
+    # включена ли плата — решает hosts.json
+    if row is None or not _board_enabled(row[2]):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Необходимо подключиться к плате.")
     return ActiveBoardSession(*row)
+
+
+def _board_enabled(board_code: str) -> bool:
+    from app.hosts import READ_ERRORS, load_hosts
+
+    try:
+        return bool(load_hosts().get(board_code, {}).get("is_enabled"))
+    except READ_ERRORS:
+        return False

@@ -11,12 +11,23 @@ export function AuthLayout() {
 
   return (
     <PageBackground>
-      {/* Две панели одной высоты: тёмная с иллюстрацией и белая с формой — без пустого поля вокруг формы */}
-      <main className="mx-auto grid min-h-dvh max-w-[1600px] gap-3 p-3 sm:gap-6 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(440px,560px)] lg:items-stretch">
-        <LoginHero />
-        <section className="flex items-center justify-center rounded-card bg-white px-6 py-8 shadow-card sm:px-10 sm:py-12">
-          <Outlet />
-        </section>
+      {/*
+        Одна карточка по центру экрана: тёмная часть с иллюстрацией и узкая колонка с формой.
+        Высота — по содержимому, а не во весь экран: ничего не растягивается и форма не перетягивает внимание.
+      */}
+      <main className="relative isolate flex min-h-dvh items-center justify-center overflow-hidden p-3 sm:p-6">
+        {/* Фон: спокойный градиент — светлая мята по диагонали, без узоров и пятен */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 -z-10 bg-[linear-gradient(135deg,#e4efe6_0%,#f3f4f3_42%,#f3f4f3_58%,#e6efe8_100%)]"
+        />
+
+        <div className="grid w-full max-w-[1360px] overflow-hidden rounded-[36px] bg-white shadow-pop lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_600px]">
+          <LoginHero />
+          <section className="flex items-center justify-center px-6 py-10 sm:px-14 sm:py-16">
+            <Outlet />
+          </section>
+        </div>
       </main>
     </PageBackground>
   );

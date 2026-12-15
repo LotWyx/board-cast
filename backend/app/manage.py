@@ -1,12 +1,13 @@
 """Администрирование из консоли (внутри контейнера backend):
 
-    python -m app.manage create-user <логин ТПУ> [--admin] [--name "Фамилия Имя Отчество"]
-    python -m app.manage set-role <логин> student|admin
+    python -m app.manage create-user <почта ТПУ> [--admin] [--name "Фамилия Имя Отчество"]
+    python -m app.manage set-role <почта> student|admin
     python -m app.manage list-users
-    python -m app.manage sync-boards   # платы из hosts.json -> таблица boards
+    python -m app.manage add-board <код> <адрес агента> <код привязки>   # код — с экрана стенда
+    python -m app.manage list-boards   # платы из hosts.json и ошибки в нём
 
-Регистрации на сайте нет: учётные записи заводит администратор сервера. Логин и пароль —
-от учётной записи ТПУ; в БД хранится только хеш пароля (Argon2). Пароль для create-user
+Регистрации на сайте нет: учётные записи заводит администратор сервера. Почта (@tpu.ru,
+можно без домена: ivanov или ivanov@tpu.ru) и пароль — от учётной записи ТПУ; в БД хранится только хеш пароля (Argon2). Пароль для create-user
 спрашивается в терминале или читается из stdin (--password-stdin).
 """
 import argparse
@@ -16,6 +17,7 @@ import sys
 import psycopg
 
 from app.db import connect
+from app.emails import to_email, to_login
 from app.security import hash_password
 
 # roles из миграции 0006
@@ -23,19 +25,34 @@ ROLES = {"student": 0, "admin": 1}
 ROLE_NAMES = {"student": "студент", "admin": "администратор"}
 
 
-def set_role(login: str, role: str) -> int:
+def email_login(value: str) -> str | None:
+    """Почта из командной строки → логин в БД; ошибка — печатает и возвращает None."""
+    try:
+        return to_login(value)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return None
+
+
+def set_role(email: str, role: str) -> int:
+    login = email_login(email)
+    if login is None:
+        return 1
     with connect() as conn:
         row = conn.execute(
-            "UPDATE users SET role_id = %s WHERE login = %s RETURNING user_id", (ROLES[role], login.lower())
+            "UPDATE users SET role_id = %s WHERE login = %s RETURNING user_id", (ROLES[role], login)
         ).fetchone()
     if row is None:
-        print(f"Пользователь {login} не найден", file=sys.stderr)
+        print(f"Пользователь {to_email(login)} не найден", file=sys.stderr)
         return 1
-    print(f"{login}: роль {role}")
+    print(f"{to_email(login)}: роль {role}")
     return 0
 
 
-def create_user(login: str, role: str, name: str, password_stdin: bool) -> int:
+def create_user(email: str, role: str, name: str, password_stdin: bool) -> int:
+    login = email_login(email)
+    if login is None:
+        return 1
     if password_stdin:
         password = sys.stdin.readline().rstrip("\n")
     else:
@@ -50,12 +67,12 @@ def create_user(login: str, role: str, name: str, password_stdin: bool) -> int:
         with connect() as conn:
             conn.execute(
                 "INSERT INTO users (login, password_hash, role_id, full_name) VALUES (%s, %s, %s, %s)",
-                (login.lower(), hash_password(password), ROLES[role], name.strip()),
+                (login, hash_password(password), ROLES[role], name.strip()),
             )
     except psycopg.errors.UniqueViolation:
-        print(f"Логин {login} уже занят", file=sys.stderr)
+        print(f"Почта {to_email(login)} уже занята", file=sys.stderr)
         return 1
-    print(f"Создан {ROLE_NAMES[role]} {login}")
+    print(f"Создан {ROLE_NAMES[role]} {to_email(login)}")
     return 0
 
 
@@ -66,45 +83,89 @@ def list_users() -> int:
             "JOIN roles r ON r.role_id = u.role_id ORDER BY u.role_id DESC, u.login"
         ).fetchall()
     for login, role, name, active in rows:
-        print(f"{login:24} {role:8} {name}{'' if active else '  (отключён)'}")
+        print(f"{to_email(login):32} {role:8} {name}{'' if active else '  (отключён)'}")
     return 0
 
 
-def sync_boards() -> int:
-    """Добавляет в БД платы, описанные в hosts.json. Доступными их сделает проверка board-worker."""
-    from app.accounts import sync_boards as sync
-    from app.routes.board_dialog import HOSTS_FILE
+def add_board(code: str, url: str, pair_code: str) -> int:
+    """Привязывает агента по коду с экрана стенда и добавляет плату в hosts.json."""
+    import re
+
+    from app import hosts
+    from app.pairing import PairError, normalize_code, pair_agent
+
+    url = url.strip().rstrip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code):
+        print("Код платы — латиница, цифры, «.», «_», «-»", file=sys.stderr)
+        return 1
+    if not url.startswith(("http://", "https://")):
+        print("Адрес агента — вида http://10.0.0.11:9000", file=sys.stderr)
+        return 1
+    try:
+        pair_code = normalize_code(pair_code)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    with hosts.editing() as data:
+        if code in data:
+            print(f"Плата {code} уже есть", file=sys.stderr)
+            return 1
+        same = sorted(c for c, e in data.items() if hosts.agent_address(e["url"]) == hosts.agent_address(url))
+        if same:
+            print(f"Этот адрес агента уже у {', '.join(same)}", file=sys.stderr)
+            return 1
+        try:
+            token = pair_agent(url, pair_code)
+        except PairError as e:
+            print(e.message, file=sys.stderr)
+            return 1
+        data[code] = {"url": url, "token": token, "enabled": True}
+    print(f"Плата {code} добавлена, агент привязан.")
+    return 0
+
+
+def list_boards() -> int:
+    """Платы из hosts.json: код, адрес, включена ли; ошибки — в stderr."""
+    from app import hosts
 
     try:
-        with connect() as conn:
-            codes, added = sync(conn)
+        data = hosts.read()
     except FileNotFoundError:
-        print(f"Нет файла {HOSTS_FILE}", file=sys.stderr)
+        print(f"Нет файла {hosts.HOSTS_FILE}", file=sys.stderr)
         return 1
-    print(f"Плат в hosts.json: {len(codes)}, добавлено в БД: {len(added)} {' '.join(added)}")
-    return 0
+    for code, e in sorted(data.boards.items()):
+        print(f"{code:16} {e['board_url']:40} {'включена' if e['is_enabled'] else 'отключена'}")
+    for code, reason in sorted(data.errors.items()):
+        print(f"Ошибка: {code} не используется — {reason}", file=sys.stderr)
+    return 1 if data.errors else 0
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.manage")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("set-role", help="назначить роль")
-    p.add_argument("login")
+    p.add_argument("login", metavar="email", help="почта @tpu.ru (можно без домена)")
     p.add_argument("role", choices=list(ROLES))
-    p = sub.add_parser("create-user", help="создать пользователя (логин и пароль ТПУ)")
-    p.add_argument("login")
+    p = sub.add_parser("create-user", help="создать пользователя (почта и пароль ТПУ)")
+    p.add_argument("login", metavar="email", help="почта @tpu.ru (можно без домена)")
     p.add_argument("--admin", action="store_true", help="администратор (иначе студент)")
     p.add_argument("--name", default="", help="ФИО")
     p.add_argument("--password-stdin", action="store_true")
     sub.add_parser("list-users", help="список пользователей")
-    sub.add_parser("sync-boards", help="добавить в БД платы из hosts.json")
+    p = sub.add_parser("add-board", help="привязать агента по коду и добавить плату в hosts.json")
+    p.add_argument("code", help="код платы, например board-7")
+    p.add_argument("url", help="адрес агента, например http://10.0.0.17:9000")
+    p.add_argument("pair_code", help="код привязки, который агент показывает на компьютере стенда")
+    sub.add_parser("list-boards", help="платы из hosts.json и ошибки в нём")
     args = parser.parse_args(argv)
     if args.command == "set-role":
         return set_role(args.login, args.role)
     if args.command == "create-user":
         return create_user(args.login, "admin" if args.admin else "student", args.name, args.password_stdin)
-    if args.command == "sync-boards":
-        return sync_boards()
+    if args.command == "add-board":
+        return add_board(args.code, args.url, args.pair_code)
+    if args.command == "list-boards":
+        return list_boards()
     return list_users()
 
 

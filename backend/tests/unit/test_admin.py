@@ -1,5 +1,7 @@
-"""Админ-панель: доступ, платы (вкл./откл., все сразу, переименование, удаление), журналы
-подключений и входов, аккаунты только для просмотра."""
+"""Администратор: доступ, платы (вкл./откл., все сразу, добавление, удаление — всё в hosts.json),
+журнал подключений; аккаунтов и журнала входов на сайте нет."""
+import json
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -7,22 +9,30 @@ from fastapi.testclient import TestClient
 from app import deps
 from app.main import app
 from app.routes import admin, board_dialog
-from tests.unit._fakedb import ADMIN_ROW, BEARER, NOW, USER, FakeConn, use_db
+from tests.unit._fakedb import (
+    ADMIN_ROW,
+    BEARER,
+    NOW,
+    USER,
+    FakeConn,
+    hosts_on_disk,
+    use_db,
+    use_hosts,
+)
 
 client = TestClient(app)
-HOSTS = {"board-1": {"board_code": "board-1", "board_url": "http://agent:9000/", "board_token": "t"}}
+HOSTS = {"board-1": {"url": "http://agent:9000/", "token": "t", "enabled": True}}
 JOB_ID = "4f6f7a2e-0000-4000-8000-000000000001"
 # строка admin.BOARDS_SQL: плата занята студентом, идёт прошивка
-BOARD_ROW = (1, "board-1", True, True, 0, NOW,
+BOARD_ROW = (1, "board-1", True, 0, NOW,
              77, NOW, NOW, NOW, NOW, 1, "student", "Иванов Иван Иванович",
              JOB_ID, 1, "lab1.sof", NOW.isoformat())
 
 
-def db(monkeypatch, user=ADMIN_ROW, handler=None):
+def db(monkeypatch, user=ADMIN_ROW, handler=None, hosts=HOSTS):
     conn = FakeConn(user, handler)
     use_db(monkeypatch, conn, deps, board_dialog)
-    monkeypatch.setattr(board_dialog, "load_hosts", lambda: HOSTS)
-    monkeypatch.setattr(admin, "load_hosts", lambda: HOSTS)
+    conn.hosts_file = use_hosts(monkeypatch, hosts)
     return conn
 
 
@@ -31,7 +41,7 @@ def reasons(conn):
 
 
 @pytest.mark.parametrize("method,url", [
-    ("get", "/admin/boards"), ("get", "/admin/users"), ("get", "/admin/sessions"), ("get", "/admin/logins"),
+    ("get", "/admin/boards"), ("get", "/admin/sessions"),
     ("post", "/admin/boards/1/release"), ("patch", "/admin/boards/1"), ("delete", "/admin/boards/1"),
     ("post", "/admin/boards/disable-all"), ("post", "/admin/boards/enable-all"),
 ])
@@ -56,18 +66,21 @@ def _session_handler(sql, params):
         return [(77,)]
     if "FROM boards b" in sql:
         return [BOARD_ROW]
-    if sql.startswith("UPDATE boards SET board_code"):
-        return (params[1] if params[1] is not None else True,)
-    if sql.startswith("SELECT 1 FROM boards"):
-        return (1,)
+    if sql.startswith("SELECT board_code FROM boards"):
+        return ("board-1",)
     return None
 
 
-def test_release_board_logs_admin_reason(monkeypatch):
-    conn = db(monkeypatch, handler=_session_handler)
+def test_release_board_logs_admin_reason(monkeypatch, camera_commands):
+    def handler(sql, params):
+        if sql.startswith("DELETE FROM board_sessions"):
+            return ("board-1",)
+        return _session_handler(sql, params)
+    conn = db(monkeypatch, handler=handler)
     assert client.post("/admin/boards/1/release", headers=BEARER).status_code == 200
     assert reasons(conn) == [("admin", "5")]
     assert conn.ran("DELETE FROM board_sessions")[0][1] == (77,)
+    assert camera_commands == [("board-1", "stop")]   # камера выключается вместе с сеансом
 
 
 def test_release_free_board(monkeypatch):
@@ -78,27 +91,30 @@ def test_release_free_board(monkeypatch):
 def test_disable_board_ends_session(monkeypatch):
     conn = db(monkeypatch, handler=_session_handler)
     r = client.patch("/admin/boards/1", headers=BEARER, json={"is_enabled": False})
-    assert r.status_code == 200
-    assert conn.ran("UPDATE boards SET board_code")[0][1] == (None, False, 1)
+    assert r.status_code == 200 and r.json()["is_enabled"] is False
+    assert hosts_on_disk(conn.hosts_file)["board-1"] == {"url": "http://agent:9000/", "token": "t", "enabled": False}
     assert reasons(conn) == [("board_disabled", "5")]
+    assert "is_enabled" not in str(conn.queries)  # в базе этого поля больше нет
 
 
-def test_rename_board(monkeypatch):
+def test_enable_board_keeps_session(monkeypatch):
+    conn = db(monkeypatch, handler=_session_handler, hosts={"board-1": {**HOSTS["board-1"], "enabled": False}})
+    assert client.patch("/admin/boards/1", headers=BEARER, json={"is_enabled": True}).status_code == 200
+    assert hosts_on_disk(conn.hosts_file)["board-1"]["enabled"] is True
+    assert reasons(conn) == []
+
+
+def test_rename_is_gone(monkeypatch):
+    """Код платы — ключ hosts.json; переименования на сайте нет."""
     conn = db(monkeypatch, handler=_session_handler)
-    assert client.patch("/admin/boards/1", headers=BEARER, json={"board_code": "board-7"}).status_code == 200
-    assert conn.ran("UPDATE boards SET board_code")[0][1] == ("board-7", None, 1)
-    assert reasons(conn) == []  # включённая плата: сеанс не трогаем
-
-
-def test_rename_rejects_bad_code(monkeypatch):
-    db(monkeypatch, handler=_session_handler)
-    assert client.patch("/admin/boards/1", headers=BEARER, json={"board_code": "board 1; drop"}).status_code == 422
+    assert client.patch("/admin/boards/1", headers=BEARER, json={"board_code": "board-7"}).status_code == 422
+    assert set(hosts_on_disk(conn.hosts_file)) == {"board-1"}
 
 
 def test_maintenance_is_gone(monkeypatch):
     conn = db(monkeypatch, handler=_session_handler)
-    client.patch("/admin/boards/1", headers=BEARER, json={"maintenance": True})
-    assert "maintenance" not in str(conn.queries)
+    client.patch("/admin/boards/1", headers=BEARER, json={"is_enabled": True, "maintenance": True})
+    assert "maintenance" not in str(conn.queries) and "maintenance" not in conn.hosts_file.read_text()
 
 
 def test_delete_board(monkeypatch):
@@ -106,6 +122,7 @@ def test_delete_board(monkeypatch):
     assert client.delete("/admin/boards/1", headers=BEARER).status_code == 204
     assert reasons(conn) == [("board_deleted", "5")]
     assert conn.ran("DELETE FROM boards WHERE board_id")[0][1] == (1,)
+    assert hosts_on_disk(conn.hosts_file) == {}
 
 
 def test_delete_unknown_board(monkeypatch):
@@ -122,16 +139,18 @@ def test_disable_all_boards(monkeypatch):
 
     conn = db(monkeypatch, handler=handler)
     r = client.post("/admin/boards/disable-all", headers=BEARER)
-    assert r.status_code == 200 and r.json()["sessions_ended"] == 2
-    assert conn.ran("UPDATE boards SET is_enabled = false")
+    assert r.status_code == 200 and r.json() == {"disabled": 1, "sessions_ended": 2}
+    assert hosts_on_disk(conn.hosts_file)["board-1"]["enabled"] is False
     assert reasons(conn) == [("board_disabled", "5")] * 2
     assert conn.ran("SELECT board_session_id FROM board_sessions")[0][1] == {"board": None}  # все платы
 
 
 def test_enable_all_boards(monkeypatch):
-    conn = db(monkeypatch)
-    assert client.post("/admin/boards/enable-all", headers=BEARER).status_code == 200
-    assert conn.ran("UPDATE boards SET is_enabled = true")
+    conn = db(monkeypatch, hosts={"board-1": {**HOSTS["board-1"], "enabled": False},
+                                  "board-2": {"url": "http://pc2:9000", "token": "u", "enabled": True}})
+    r = client.post("/admin/boards/enable-all", headers=BEARER)
+    assert r.status_code == 200 and r.json() == {"enabled": 1}
+    assert all(e["enabled"] for e in hosts_on_disk(conn.hosts_file).values())
 
 
 def _agent(monkeypatch, handler):
@@ -174,19 +193,12 @@ def test_abort_nothing_running(monkeypatch):
 
 def test_accounts_are_read_only(monkeypatch):
     conn = db(monkeypatch)
-    assert client.post("/admin/users", headers=BEARER, json={"login": "x"}).status_code == 405
+    # раздела «Пользователи» на сайте нет: ни списка, ни изменения учётных записей
+    assert client.get("/admin/users", headers=BEARER).status_code == 404
+    assert client.post("/admin/users", headers=BEARER, json={"login": "x"}).status_code in (404, 405)
     assert client.patch("/admin/users/1", headers=BEARER, json={"is_active": False}).status_code in (404, 405)
     assert client.post("/admin/users/1/password", headers=BEARER).status_code == 404
     assert not conn.ran("INSERT INTO users") and not conn.ran("UPDATE users") and not conn.ran("DELETE")
-
-
-def test_accounts_list(monkeypatch):
-    rows = [(5, "admin", "admin", "Администратор", True, NOW, NOW, True, None),
-            (1, "student", "student", "Иванов Иван Иванович", True, NOW, None, False, "board-1")]
-    db(monkeypatch, handler=lambda sql, p: rows if "FROM users u" in sql else None)
-    r = client.get("/admin/users", headers=BEARER).json()
-    assert [u["role"] for u in r] == ["admin", "student"] and r[1]["board_code"] == "board-1"
-    assert "group_name" not in r[0]
 
 
 def test_sessions_filter_and_escape(monkeypatch):
@@ -199,18 +211,169 @@ def test_sessions_filter_and_escape(monkeypatch):
     assert params["q"] == "%50\\%\\_%" and params["active"] is True and params["board_id"] == 1
 
 
-def test_login_journal(monkeypatch):
-    rows = [(9, NOW, "login", "student", "10.0.0.5", "Firefox", 1, "student", "Иванов Иван Иванович", 2),
-            (8, NOW, "failed", "nobody", None, "", None, None, None, 2)]
-    conn = db(monkeypatch, handler=lambda sql, p: rows)
-    r = client.get("/admin/logins?event=failed&q=ivan", headers=BEARER).json()
-    assert r["total"] == 2
-    assert r["items"][0]["user"] == {"user_id": 1, "login": "student", "full_name": "Иванов Иван Иванович"}
-    assert r["items"][1]["user"] is None and r["items"][1]["login"] == "nobody"
-    params = conn.queries[0][1]
-    assert params["event"] == "failed" and params["q"] == "%ivan%"
+@pytest.mark.parametrize("q, like", [("ivanov@tpu.ru", "%ivanov%"), ("ivanov@tp", "%ivanov%"),
+                                     ("ivanov@gmail", "%ivanov@gmail%")])
+def test_search_by_email(monkeypatch, q, like):
+    """Поиск по почте ищет по логину (часть до @)."""
+    conn = db(monkeypatch, handler=lambda sql, p: [])
+    client.get(f"/admin/sessions?q={q}", headers=BEARER)
+    assert conn.queries[0][1]["q"] == like
 
 
-def test_login_journal_rejects_unknown_event(monkeypatch):
+def test_login_journal_is_not_served(monkeypatch):
+    """Журнал входов пишется в БД, но на сайте его нет."""
     db(monkeypatch)
-    assert client.get("/admin/logins?event=hack", headers=BEARER).status_code == 422
+    assert client.get("/admin/logins", headers=BEARER).status_code == 404
+
+
+def test_board_with_hosts_conflict_shows_reason(monkeypatch):
+    """Плата с повторяющимся адресом агента в hosts.json: не используется, причина видна администратору."""
+    row2 = (2, "board-2") + BOARD_ROW[2:5] + (None,) * 12
+    db(monkeypatch, handler=lambda sql, p: [BOARD_ROW, row2] if "FROM boards b" in sql else None,
+       hosts={**HOSTS, "board-2": {"url": "http://AGENT:9000", "token": "u", "enabled": True}})
+    b1, b2 = client.get("/admin/boards", headers=BEARER).json()
+    assert b1["configured"] is False and b1["config_error"] == "Тот же адрес агента у board-2"
+    assert b2["config_error"] == "Тот же адрес агента у board-1"
+
+
+# ---------- добавление платы ----------
+
+def _added_handler(sql, params):
+    if sql.startswith("SELECT board_id FROM boards"):
+        return (3,)
+    if "FROM boards b" in sql:
+        return [(3, "board-3", False, 0, None) + (None,) * 12]
+    return None
+
+
+def _pairing_agent(monkeypatch, status=200, output="Стенд привязан"):
+    """Поддельный агент: запоминает, что прислал сервер в POST /pair."""
+    seen = []
+
+    def handler(request):
+        seen.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(status, json={"ok": status == 200, "output": output})
+    _agent(monkeypatch, handler)
+    return seen
+
+
+NEW_BOARD = {"board_code": "board-3", "board_url": "http://10.0.0.13:9000/", "pair_code": "482 913"}
+
+
+def test_add_board_pairs_agent(monkeypatch):
+    conn = db(monkeypatch, handler=_added_handler)
+    seen = _pairing_agent(monkeypatch)
+    r = client.post("/admin/boards", headers=BEARER, json=NEW_BOARD)
+    assert r.status_code == 201 and r.json()["board_code"] == "board-3"
+    assert "token" not in r.text   # ключ знают только сервер и агент
+    [(url, sent)] = seen
+    assert url == "http://10.0.0.13:9000/pair" and sent["code"] == "482913" and len(sent["token"]) >= 40
+    saved = hosts_on_disk(conn.hosts_file)["board-3"]
+    assert saved == {"url": "http://10.0.0.13:9000", "token": sent["token"], "enabled": True}
+    assert conn.ran("INSERT INTO boards (board_code)")[0][1] == (["board-3"],)
+    assert oct(conn.hosts_file.stat().st_mode & 0o777) == "0o600"  # в файле ключи агентов
+
+
+@pytest.mark.parametrize("status, output, expected, message", [
+    (403, "Неверный код привязки", 400, "Неверный код привязки."),
+    (403, "Неверный код привязки. На стенде показан новый код", 400, "На стенде показан новый код."),
+    (409, "Стенд уже привязан к серверу", 409, "--unpair"),
+    (404, "Not Found", 502, "обновите"),
+])
+def test_add_board_agent_refuses(monkeypatch, status, output, expected, message):
+    conn = db(monkeypatch, handler=_added_handler)
+    _pairing_agent(monkeypatch, status, output)
+    r = client.post("/admin/boards", headers=BEARER, json=NEW_BOARD)
+    assert r.status_code == expected and message in r.json()["detail"]
+    assert set(hosts_on_disk(conn.hosts_file)) == {"board-1"}   # в файл не попало
+
+
+def test_add_board_agent_unreachable(monkeypatch):
+    conn = db(monkeypatch, handler=_added_handler)
+
+    def handler(request):
+        raise httpx.ConnectError("refused")
+    _agent(monkeypatch, handler)
+    r = client.post("/admin/boards", headers=BEARER, json=NEW_BOARD)
+    assert r.status_code == 502 and "не отвечает" in r.json()["detail"]
+    assert set(hosts_on_disk(conn.hosts_file)) == {"board-1"}
+
+
+@pytest.mark.parametrize("body, status", [
+    ({**NEW_BOARD, "board_code": "board-1"}, 409),               # код занят
+    ({**NEW_BOARD, "board_url": "http://AGENT:9000"}, 409),      # адрес занят
+    ({**NEW_BOARD, "board_code": "board 9"}, 422),
+    ({**NEW_BOARD, "board_url": "ftp://10.0.0.99"}, 422),
+    ({**NEW_BOARD, "pair_code": "48291"}, 422),
+    ({k: v for k, v in NEW_BOARD.items() if k != "pair_code"}, 422),
+])
+def test_add_board_rejects(monkeypatch, body, status):
+    conn = db(monkeypatch, handler=_added_handler)
+    seen = _pairing_agent(monkeypatch)
+    assert client.post("/admin/boards", headers=BEARER, json=body).status_code == status
+    assert seen == []   # к агенту не ходили
+    assert set(hosts_on_disk(conn.hosts_file)) == {"board-1"}
+
+
+def test_old_hosts_format_is_read_and_rewritten(monkeypatch):
+    """Старый hosts.json (список объектов) читается; первое изменение с сайта переписывает его в новом виде."""
+    conn = db(monkeypatch, handler=_session_handler)
+    conn.hosts_file.write_text(
+        '[{"board_code": "board-1", "board_url": "http://agent:9000/", "board_token": "t", "is_enabled": true}]')
+    assert client.get("/admin/boards", headers=BEARER).json()[0]["is_enabled"] is True
+    assert client.patch("/admin/boards/1", headers=BEARER, json={"is_enabled": False}).status_code == 200
+    assert hosts_on_disk(conn.hosts_file) == {"board-1": {"url": "http://agent:9000/", "token": "t", "enabled": False}}
+
+
+# ---------- видео для администратора ----------
+
+VIDEO = b"--frame\r\nContent-Type: image/jpeg\r\nX-Timestamp: 1\r\n\r\n\xff\xd8\xff\xd9\r\n"
+
+
+def _video_agent(monkeypatch, response):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response() if callable(response) else response
+    real = httpx.AsyncClient
+    monkeypatch.setattr(board_dialog, "video_client", lambda: real(transport=httpx.MockTransport(handler)))
+    return seen
+
+
+def _code_handler(sql, params):
+    return ("board-1",) if sql.startswith("SELECT board_code FROM boards") else None
+
+
+def test_admin_video_streams_without_session(monkeypatch):
+    """Тот же MJPEG-поток, что у студента, а не кадры по одному; сеанс не нужен."""
+    conn = db(monkeypatch, handler=_code_handler)
+    async def stream():   # поток, как у агента, — не готовое тело
+        yield VIDEO
+    seen = _video_agent(monkeypatch, lambda: httpx.Response(
+        200, content=stream(), headers={"content-type": "multipart/x-mixed-replace; boundary=frame"}))
+    r = client.get("/admin/boards/1/video?fps=15&width=640&quality=50", headers=BEARER)
+    assert r.status_code == 200 and r.content == VIDEO
+    assert r.headers["content-type"].startswith("multipart/x-mixed-replace") and r.headers["x-accel-buffering"] == "no"
+    assert str(seen[0].url) == "http://agent:9000/video?fps=15.0&width=640&quality=50"
+    assert seen[0].headers["authorization"] == "Bearer t"
+    assert not conn.has("board_sessions")
+
+
+def test_admin_video_only_for_admin(monkeypatch):
+    db(monkeypatch, USER, handler=_code_handler)
+    seen = _video_agent(monkeypatch, httpx.Response(200, content=VIDEO))
+    assert client.get("/admin/boards/1/video", headers=BEARER).status_code == 403
+    assert seen == []
+
+
+def test_admin_video_camera_missing(monkeypatch):
+    db(monkeypatch, handler=_code_handler)
+    _video_agent(monkeypatch, httpx.Response(404, json={"detail": "Камера не настроена"}))
+    r = client.get("/admin/boards/1/video", headers=BEARER)
+    assert r.status_code == 404 and r.json()["detail"] == "На стенде нет камеры"
+
+
+def test_admin_snapshot_polling_is_gone(monkeypatch):
+    db(monkeypatch, handler=_code_handler)
+    assert client.get("/admin/boards/1/camera.jpg", headers=BEARER).status_code == 404

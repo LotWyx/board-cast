@@ -7,7 +7,8 @@ import { useBoards } from '../hooks/useBoards';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
 import { Button } from '../components/ui/Button';
-import { CRITICAL_AT, WARN_AT } from '../lib/session';
+import { timerTone } from '../lib/session';
+import { formatLeft } from '../lib/format';
 import { formatDuration } from '../lib/format';
 import { useSession } from './SessionProvider';
 
@@ -44,7 +45,7 @@ export function SessionWatcher() {
       dropSession();
       navigate('/boards');
       void reload();
-      toast({ tone: 'warn', title, description: description ?? 'Плата освобождена. Можно подключиться снова.' });
+      toast({ tone: 'warn', title, description: description ?? 'Плата освобождена.' });
     },
     [dropSession, navigate, reload, toast],
   );
@@ -56,7 +57,7 @@ export function SessionWatcher() {
       const timing = await api.sessionTiming();
       if (keyOf(current.current) !== keyOf(asked)) return;
       if (timing.boardId !== asked.boardId) {
-        ended(`Сеанс со стендом ${asked.boardId} завершён`, 'Вы подключились к другой плате с другого устройства.');
+        ended(`Сеанс со стендом ${asked.boardId} завершён`, 'С другого устройства выполнено подключение к другой плате.');
         return;
       }
       const differs = (a: number | null, b: number | null) =>
@@ -66,7 +67,12 @@ export function SessionWatcher() {
         differs(timing.expiresAt, asked.expiresAt) ||
         differs(timing.idleWarningAt, asked.idleWarningAt)
       ) {
-        setTiming({ endsAt: timing.endsAt, expiresAt: timing.expiresAt, idleWarningAt: timing.idleWarningAt });
+        setTiming({
+          endsAt: timing.endsAt,
+          expiresAt: timing.expiresAt,
+          idleWarningAt: timing.idleWarningAt,
+          totalSeconds: timing.totalSeconds,
+        });
       }
     } catch (e) {
       if (keyOf(current.current) !== keyOf(asked)) return;
@@ -108,7 +114,7 @@ export function SessionWatcher() {
     };
   }, [over, sync]);
 
-  // Предупреждения о конце 90-минутного сеанса
+  // Предупреждения о конце сеанса — вместе со сменой цвета таймера (оранжевый, красный)
   const toEnd = useCountdown(session?.endsAt ?? null);
   const warned = useRef<{ endsAt: number | null; warn: boolean; critical: boolean }>({
     endsAt: null,
@@ -120,17 +126,22 @@ export function SessionWatcher() {
     const w = warned.current;
     if (w.endsAt === null || Math.abs(w.endsAt - session.endsAt) > TIMING_TOLERANCE_MS) {
       // новый сеанс; если открыт уже в «жёлтой зоне» (например, после F5) — не дублируем старые предупреждения
-      const seconds = Math.round((session.endsAt - Date.now()) / 1000);
-      warned.current = { endsAt: session.endsAt, warn: seconds <= WARN_AT, critical: seconds <= CRITICAL_AT };
+      const tone = timerTone(Math.round((session.endsAt - Date.now()) / 1000), session.totalSeconds);
+      warned.current = { endsAt: session.endsAt, warn: tone !== 'normal', critical: tone === 'critical' };
       return;
     }
     if (toEnd <= 0) return;
-    if (toEnd <= CRITICAL_AT && !w.critical) {
+    const tone = timerTone(toEnd, session.totalSeconds);
+    if (tone === 'critical' && !w.critical) {
       w.critical = w.warn = true;
-      toast({ tone: 'error', title: 'Осталось 2 минуты', description: 'Сохраните лог — затем плата освободится.' });
-    } else if (toEnd <= WARN_AT && !w.warn) {
+      toast({
+        tone: 'error',
+        title: `Осталось ${formatLeft(toEnd)}`,
+        description: 'Сохраните журнал прошивки: по окончании сеанса плата будет освобождена.',
+      });
+    } else if (tone === 'warn' && !w.warn) {
       w.warn = true;
-      toast({ tone: 'warn', title: 'До конца сеанса 10 минут' });
+      toast({ tone: 'warn', title: `До окончания сеанса ${formatLeft(toEnd)}` });
     }
   }, [toEnd, session, toast]);
 
@@ -149,7 +160,7 @@ export function SessionWatcher() {
       toast({ tone: 'success', title: 'Сеанс продлён' });
     } catch (e) {
       if (e instanceof ApiError && e.code === 'not_found') void sync();
-      else toast({ tone: 'error', title: 'Не удалось продлить сеанс, попробуйте ещё раз' });
+      else toast({ tone: 'error', title: 'Не удалось продлить сеанс. Повторите попытку.' });
     }
   };
 
@@ -157,9 +168,9 @@ export function SessionWatcher() {
     try {
       await releaseSession(reload);
       navigate('/boards');
-      toast({ tone: 'success', title: 'Вы отключились от платы' });
+      toast({ tone: 'success', title: 'Сеанс завершён', description: 'Плата освобождена.' });
     } catch {
-      toast({ tone: 'error', title: 'Не удалось освободить плату' });
+      toast({ tone: 'error', title: 'Не удалось освободить плату. Повторите попытку.' });
     }
   };
 
@@ -200,19 +211,19 @@ function IdleDialog({ open, secondsLeft, onExtend, onLeave }: IdleDialogProps) {
           Продлить сеанс?
         </h2>
         <p className="mt-2 text-base text-muted">
-          Вы были долго неактивны. Если вы не пользуетесь платой, вы будете досрочно отключены. Хотите продлить сеанс?
+          Вы давно ничего не прошивали. Если ещё работаете, продлите сеанс — иначе он завершится и плата освободится.
         </p>
         <p className="mt-4 text-base">
-          Отключение через <span className="font-mono font-semibold tabular-nums">{formatDuration(secondsLeft).slice(3)}</span>
+          Завершится через <span className="font-mono font-semibold tabular-nums">{formatDuration(secondsLeft).slice(3)}</span>
         </p>
         <div className="mt-6 grid grid-cols-2 gap-3">
           <Button variant="outline" onClick={run('leave', onLeave)} disabled={busy !== null}>
-            {busy === 'leave' ? <Loader2 className="size-[18px] animate-spin" /> : 'Отключиться'}
+            {busy === 'leave' ? <Loader2 className="size-[18px] animate-spin" /> : 'Завершить'}
           </Button>
           {/* autofocus внутри <dialog> — рекомендованный спецификацией способ задать начальный фокус */}
           {/* oxlint-disable-next-line jsx-a11y/no-autofocus */}
-          <Button variant="dark" onClick={run('extend', onExtend)} disabled={busy !== null} autoFocus>
-            {busy === 'extend' ? <Loader2 className="size-[18px] animate-spin" /> : 'Продлить сеанс'}
+          <Button onClick={run('extend', onExtend)} disabled={busy !== null} autoFocus>
+            {busy === 'extend' ? <Loader2 className="size-[18px] animate-spin" /> : 'Продлить'}
           </Button>
         </div>
       </div>

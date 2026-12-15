@@ -61,7 +61,7 @@ async def send_file(
     if not content_length or not content_length.isdigit():
         raise HTTPException(status_code=411, detail="Заголовок Content-Length обязателен")
     if int(content_length) > MAX_FILE_SIZE + MULTIPART_OVERHEAD:
-        raise HTTPException(status_code=413, detail=f"Файл слишком большой. Лимит: {UPLOAD_MAX_SIZE_MB} МБ")
+        raise HTTPException(status_code=413, detail=f"Размер файла превышает {UPLOAD_MAX_SIZE_MB} МБ.")
 
     try:
         form = await request.form(max_files=1, max_fields=5)
@@ -73,18 +73,18 @@ async def send_file(
         # request.form() отдаёт starlette UploadFile; fastapi.UploadFile — его подкласс,
         # поэтому isinstance с ним всегда был бы False
         if not isinstance(file, UploadFile):
-            raise HTTPException(status_code=400, detail="Поле file с файлом обязательно")
+            raise HTTPException(status_code=400, detail="Необходимо выбрать файл прошивки.")
 
         filename = os.path.basename(file.filename or "")
         if not filename.lower().endswith(ALLOWED_EXTENSION):
-            raise HTTPException(status_code=400, detail="Неверный формат файла. Требуется .sof")
+            raise HTTPException(status_code=400, detail="Недопустимый формат файла. Требуется файл .sof.")
 
         # Проверяем реальный размер (Content-Length включает multipart-обвязку)
         size = file.size if file.size is not None else 0
         if size > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"Файл слишком большой. Лимит: {UPLOAD_MAX_SIZE_MB} МБ")
+            raise HTTPException(status_code=413, detail=f"Размер файла превышает {UPLOAD_MAX_SIZE_MB} МБ.")
         if size == 0:
-            raise HTTPException(status_code=400, detail="Пустой файл")
+            raise HTTPException(status_code=400, detail="Файл не содержит данных.")
         content = await file.read()
     finally:
         await form.close()

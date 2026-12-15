@@ -1,14 +1,13 @@
-/** Админ-панель поверх /admin/* бэкенда (backend/app/routes/admin.py). */
+/** Панель администратора поверх /admin/* бэкенда (backend/app/routes/admin.py). */
+import { toEmail } from '../lib/email';
 import { HttpError, request } from './client';
+import { streamVideo } from './video';
 import {
   ApiError,
-  type Account,
   type AdminApi,
   type AdminBoard,
   type AgentCheck,
   type BoardVisit,
-  type LoginFilter,
-  type LoginRecord,
   type Person,
   type Role,
   type VisitFilter,
@@ -22,7 +21,7 @@ interface PersonOut {
   role?: Role;
 }
 
-const toPerson = (u: PersonOut): Person => ({ id: u.user_id, login: u.login, fullName: u.full_name });
+const toPerson = (u: PersonOut): Person => ({ id: u.user_id, login: toEmail(u.login), fullName: u.full_name });
 const toRolePerson = (u: PersonOut) => ({ ...toPerson(u), role: u.role ?? 'student' });
 
 interface AdminBoardOut {
@@ -31,6 +30,7 @@ interface AdminBoardOut {
   is_enabled: boolean;
   is_available: boolean;
   configured: boolean;
+  config_error?: string | null;
   agent_url: string | null;
   failed_checks: number;
   last_checked_at: string | null;
@@ -53,6 +53,7 @@ export function toAdminBoard(b: AdminBoardOut): AdminBoard {
     code: b.board_code,
     enabled: b.is_enabled,
     configured: b.configured,
+    configError: b.config_error ?? null,
     agentUrl: b.agent_url,
     available: b.is_available,
     failedChecks: b.failed_checks,
@@ -98,54 +99,10 @@ export const toVisit = (v: VisitOut): BoardVisit => ({
   lastActivityAt: v.last_activity_at,
   endedAt: v.ended_at,
   endReason: v.end_reason,
-  endedBy: v.ended_by,
+  endedBy: v.ended_by && toEmail(v.ended_by),
   active: v.active,
   seconds: v.seconds,
   flashes: v.flashes,
-});
-
-interface LoginOut {
-  log_id: number;
-  created_at: string;
-  event: LoginRecord['event'];
-  login: string;
-  ip: string | null;
-  user_agent: string;
-  user: PersonOut | null;
-}
-
-export const toLogin = (l: LoginOut): LoginRecord => ({
-  id: l.log_id,
-  at: l.created_at,
-  event: l.event,
-  login: l.login,
-  ip: l.ip,
-  userAgent: l.user_agent,
-  user: l.user && toPerson(l.user),
-});
-
-interface AccountOut {
-  user_id: number;
-  login: string;
-  role: Role;
-  full_name: string;
-  is_active: boolean;
-  created_at: string;
-  last_login_at: string | null;
-  signed_in: boolean;
-  board_code: string | null;
-}
-
-const toAccount = (a: AccountOut): Account => ({
-  id: a.user_id,
-  login: a.login,
-  role: a.role,
-  fullName: a.full_name,
-  active: a.is_active,
-  createdAt: a.created_at,
-  lastLoginAt: a.last_login_at,
-  signedIn: a.signed_in,
-  boardCode: a.board_code,
 });
 
 function query(values: Record<string, unknown>): string {
@@ -169,9 +126,6 @@ const visitQuery = (f: VisitFilter) =>
     offset: f.offset,
   });
 
-const loginQuery = (f: LoginFilter) =>
-  query({ event: f.event, date_from: f.from, date_to: f.to, q: f.q?.trim(), limit: f.limit, offset: f.offset });
-
 /** 409/404/422 бэкенда — понятные пользователю ошибки с его текстом */
 async function call<T>(path: string, opts: Parameters<typeof request>[1] = {}): Promise<T> {
   try {
@@ -194,8 +148,6 @@ export const httpAdmin: AdminApi = {
 
   setEnabled: (boardId, enabled) => patchBoard(boardId, { is_enabled: enabled }),
 
-  renameBoard: (boardId, code) => patchBoard(boardId, { board_code: code.trim() }),
-
   async deleteBoard(boardId) {
     await call(`/admin/boards/${boardId}`, { method: 'DELETE' });
   },
@@ -214,11 +166,20 @@ export const httpAdmin: AdminApi = {
   },
 
   async checkBoard(boardId) {
-    const data = await call<{ ok: boolean; latency_ms?: number; cables?: string[]; camera?: boolean | null; error: string | null }>(
-      `/admin/boards/${boardId}/check`,
-      { method: 'POST' },
-    );
-    const check: AgentCheck = { ok: data.ok, latencyMs: data.latency_ms, cables: data.cables, camera: data.camera, error: data.error };
+    const data = await call<{
+      ok: boolean;
+      latency_ms?: number;
+      cables?: string[];
+      camera?: boolean | null;
+      error: string | null;
+    }>(`/admin/boards/${boardId}/check`, { method: 'POST' });
+    const check: AgentCheck = {
+      ok: data.ok,
+      latencyMs: data.latency_ms,
+      cables: data.cables,
+      camera: data.camera,
+      error: data.error,
+    };
     return check;
   },
 
@@ -226,17 +187,15 @@ export const httpAdmin: AdminApi = {
     await call(`/admin/boards/${boardId}/abort`, { method: 'POST' });
   },
 
-  async cameraFrame(boardId) {
-    try {
-      const { response } = await request<void>(`/admin/boards/${boardId}/camera.jpg`, { raw: true });
-      return URL.createObjectURL(await response.blob());
-    } catch {
-      return null;
-    }
-  },
+  openCamera: (boardId, handlers) => streamVideo(`/admin/boards/${boardId}/video`, () => ({}), handlers),
 
-  async syncBoards() {
-    return call<{ configured: string[]; added: string[] }>('/admin/boards/sync', { method: 'POST' });
+  async addBoard(code, url, pairCode) {
+    return toAdminBoard(
+      await call<AdminBoardOut>('/admin/boards', {
+        method: 'POST',
+        json: { board_code: code, board_url: url, pair_code: pairCode },
+      }),
+    );
   },
 
   async visits(filter) {
@@ -248,24 +207,13 @@ export const httpAdmin: AdminApi = {
     const data = await call<
       { user: PersonOut; sessions: number; seconds: number; flashes: number; last_started_at: string; active: boolean }[]
     >(`/admin/sessions/stats${visitQuery({ ...filter, limit: undefined, offset: undefined, active: undefined })}`);
-    return data.map(
-      (s): VisitStats => ({
-        user: toRolePerson(s.user),
-        sessions: s.sessions,
-        seconds: s.seconds,
-        flashes: s.flashes,
-        lastStartedAt: s.last_started_at,
-        active: s.active,
-      }),
-    );
-  },
-
-  async logins(filter) {
-    const data = await call<{ items: LoginOut[]; total: number }>(`/admin/logins${loginQuery(filter)}`);
-    return { items: data.items.map(toLogin), total: data.total };
-  },
-
-  async accounts() {
-    return (await call<AccountOut[]>('/admin/users')).map(toAccount);
+    return data.map((s): VisitStats => ({
+      user: toRolePerson(s.user),
+      sessions: s.sessions,
+      seconds: s.seconds,
+      flashes: s.flashes,
+      lastStartedAt: s.last_started_at,
+      active: s.active,
+    }));
   },
 };

@@ -6,7 +6,7 @@ import { AppLayout } from './components/layout/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { BoardsPage } from './pages/BoardsPage';
 import { StandPage } from './pages/StandPage';
-import { AdminPage } from './pages/AdminPage';
+import { JournalPage } from './pages/JournalPage';
 
 export default function App() {
   return (
@@ -21,7 +21,9 @@ export default function App() {
             <Route element={<AppLayout />}>
               <Route path="/boards" element={<BoardsPage />} />
               <Route path="/boards/:id" element={<StandPage />} />
-              <Route path="/admin" element={<AdminPage />} />
+              <Route path="/journal" element={<JournalPage />} />
+              {/* старый адрес панели администратора: её разделы теперь в «Стендах» и «Журнале» */}
+              <Route path="/admin" element={<Navigate to="/boards" replace />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/boards" replace />} />

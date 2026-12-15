@@ -12,6 +12,8 @@
  *   ?grace=15       — сколько секунд ждать ответа, прежде чем отключить
  */
 import { mockAdmin } from './adminMock';
+import { EMAIL_DOMAIN, toEmail } from '../lib/email';
+import { VIDEO_LEVELS } from '../lib/videoQuality';
 import { SESSION_SECONDS } from '../lib/session';
 import { LOG_ERROR, LOG_PROGRESS, LOG_SUCCESS } from './mockLog';
 import {
@@ -72,10 +74,26 @@ const CHIP = '5CGXFC5C6F27C7';
 /** Статусы 20 стендов: f — свободна, b — занята (с временем освобождения), o — не в сети,
  * d — отключена администратором (видит только администратор) */
 const LAYOUT: Array<'f' | ['b', string] | 'o' | 'd'> = [
-  'f', ['b', '14:30'], 'f', 'o', ['b', '15:10'],
-  'f', 'f', ['b', '14:45'], 'f', ['b', '16:00'],
-  'f', 'f', ['b', '15:30'], 'f', 'o',
-  ['b', '14:20'], 'f', ['b', '15:50'], 'f', 'd',
+  'f',
+  ['b', '14:30'],
+  'f',
+  'o',
+  ['b', '15:10'],
+  'f',
+  'f',
+  ['b', '14:45'],
+  'f',
+  ['b', '16:00'],
+  'f',
+  'f',
+  ['b', '15:30'],
+  'f',
+  'o',
+  ['b', '14:20'],
+  'f',
+  ['b', '15:50'],
+  'f',
+  'd',
 ];
 
 const boards: Board[] = LAYOUT.map((slot, i) => {
@@ -87,12 +105,15 @@ const boards: Board[] = LAYOUT.map((slot, i) => {
   return { ...base, status: 'busy', freeAt: slot[1] };
 });
 
-let mockUser: User = { login: 'student', name: 'student', initials: 'ST', role: 'student', fullName: '' };
+let mockUser: User = { login: 'student@tpu.ru', name: 'student', initials: 'ST', role: 'student', fullName: '' };
 
 /** Сеанс текущего пользователя — «другие студенты» его плату не трогают */
 let mine: { boardId: string; startedAt: number; lastActivity: number } | null = null;
 let myBoardId: string | null = null;
 let lastEnd = 'Вы не подключены к плате';
+/** Как на сервере: после своего сеанса ту же плату можно снова занять через 20 минут */
+const COOLDOWN_MS = 20 * 60 * 1000;
+const cooldowns = new Map<string, number>();
 
 function timing(): SessionTiming {
   const s = mine!;
@@ -102,10 +123,12 @@ function timing(): SessionTiming {
     endsAt,
     expiresAt: Math.min(endsAt, warn + demo.graceSeconds * 1000),
     idleWarningAt: warn < endsAt ? warn : null,
+    totalSeconds: demo.sessionSeconds,
   };
 }
 
 function freeMine(reason: string) {
+  if (myBoardId) cooldowns.set(myBoardId, Date.now() + COOLDOWN_MS);
   const board = boards.find((b) => b.id === myBoardId);
   if (board) {
     board.status = 'free';
@@ -146,10 +169,7 @@ const listeners = new Map<string, Set<(h: BoardHealth) => void>>();
 function getHealth(id: string): BoardHealth {
   if (!health.has(id)) {
     const board = boards.find((b) => b.id === id);
-    health.set(id, {
-      online: board?.status !== 'offline',
-      camera: !demo.flags.has('nocamera'),
-    });
+    health.set(id, { online: board?.status !== 'offline' });
   }
   return health.get(id)!;
 }
@@ -178,15 +198,17 @@ function writeRecent(list: FirmwareRef[]) {
 export const mockApi: BoardCastApi = {
   async login(login, password) {
     await delay(600);
-    if (!login || password.length < 4) throw new ApiError('auth', 'Неверный логин или пароль');
-    // логин admin — администратор (админ-панель), любой другой — обычный аккаунт
-    return mockUser = {
-      login,
-      name: '[Фамилия И. О.]',
-      initials: 'ИО',
-      role: login === 'admin' ? 'admin' : 'student',
-      fullName: '[Фамилия И. О.]',
-    };
+    // admin(@tpu.ru) — администратор (управление стендами, журнал), любой другой — обычный аккаунт
+    const email = toEmail(login.trim().toLowerCase());
+    if (!email.endsWith(`@${EMAIL_DOMAIN}`) || email.indexOf('@') !== email.lastIndexOf('@') || password.length < 4)
+      throw new ApiError('auth', 'Неверный адрес электронной почты или пароль.');
+    return (mockUser = {
+      login: email,
+      name: email === toEmail('admin') ? 'Петров П. П.' : 'Иванов И. И.',
+      initials: email === toEmail('admin') ? 'ПП' : 'ИИ',
+      role: email === toEmail('admin') ? 'admin' : 'student',
+      fullName: email === toEmail('admin') ? 'Петров Пётр Петрович' : 'Иванов Иван Иванович',
+    });
   },
 
   async logout() {},
@@ -201,7 +223,14 @@ export const mockApi: BoardCastApi = {
     expireMine();
     return boards
       .filter((b) => b.status !== 'disabled' || mockUser.role === 'admin')
-      .map((b) => ({ ...b, mine: b.id === myBoardId }));
+      .map((b) => {
+        const until = cooldowns.get(b.id) ?? 0;
+        const cooldownUntil =
+          until > Date.now() && mockUser.role !== 'admin'
+            ? new Date(until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+            : undefined;
+        return { ...b, mine: b.id === myBoardId, cooldownUntil };
+      });
   },
 
   async startSession(boardId) {
@@ -209,10 +238,10 @@ export const mockApi: BoardCastApi = {
     const board = boards.find((b) => b.id === boardId);
     if (!board) throw new ApiError('not_found', 'Стенд не найден');
     if (board.status === 'offline') throw new ApiError('board_offline', 'Стенд не в сети');
-    if (board.status === 'disabled') throw new ApiError('board_taken', 'Плата отключена администратором');
+    if (board.status === 'disabled') throw new ApiError('board_taken', 'Плата отключена администратором.');
     expireMine();
     if (board.id === myBoardId) {
-      throw new ApiError('board_taken', 'Вы уже подключены к этой плате — возможно, с другого устройства');
+      throw new ApiError('board_taken', 'Сеанс с этой платой уже открыт на другом устройстве.');
     }
     if (board.status === 'busy' || demo.flags.has('taken')) {
       board.status = 'busy';
@@ -221,7 +250,14 @@ export const mockApi: BoardCastApi = {
         hour: '2-digit',
         minute: '2-digit',
       });
-      throw new ApiError('board_taken', `${board.name} только что заняли`);
+      throw new ApiError('board_taken', `${board.name} уже занят другим пользователем`);
+    }
+    const wait = (cooldowns.get(boardId) ?? 0) - Date.now();
+    if (wait > 0 && mockUser.role !== 'admin') {
+      throw new ApiError(
+        'board_taken',
+        `Повторное подключение к плате возможно через 20 минут после завершения сеанса. Осталось: ${Math.ceil(wait / 60000)} мин.`,
+      );
     }
     const switchedFrom = myBoardId;
     if (switchedFrom) freeMine('Вы подключились к другой плате');
@@ -277,11 +313,27 @@ export const mockApi: BoardCastApi = {
     return getHealth(boardId);
   },
 
-  async refreshCamera(boardId) {
-    await delay(900);
+  openCamera(_boardId, { onState }) {
+    // Кадров в демо нет — VideoPanel показывает иллюстрацию платы.
+    // ?demo=nocamera: камера недоступна; «Обновить поток» открывает её заново — уже успешно.
+    onState({ kind: 'connecting' });
+    const broken = demo.flags.has('nocamera');
     demo.flags.delete('nocamera');
-    setHealth(boardId, { ...getHealth(boardId), camera: true });
-    return getHealth(boardId);
+    const timer = window.setTimeout(
+      () =>
+        onState(
+          broken
+            ? {
+                kind: 'error',
+                message:
+                  'Не удалось открыть камеру 0. Проверьте подключение камеры, занятость другой программой и значение CAMERA_INDEX.',
+                retrying: false,
+              }
+            : { kind: 'live', level: VIDEO_LEVELS[0], reduced: false },
+        ),
+      900,
+    );
+    return () => window.clearTimeout(timer);
   },
 
   async uploadFirmware(file) {

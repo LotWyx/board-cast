@@ -17,6 +17,8 @@ describe('formatDuration', () => {
 describe('formatMb', () => {
   it('показывает мегабайты с одним знаком после запятой', () => {
     expect(formatMb(1.5 * 1024 * 1024)).toBe('1,5 МБ');
+    expect(formatMb(8)).toBe('1 КБ');
+    expect(formatMb(20 * 1024)).toBe('20 КБ');
     expect(formatMb(50 * 1024 * 1024)).toBe('50 МБ');
   });
 });

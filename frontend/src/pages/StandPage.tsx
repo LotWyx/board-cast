@@ -6,8 +6,6 @@ import { SessionTimerCard } from '../components/stand/SessionTimerCard';
 import { FirmwarePanel } from '../components/stand/FirmwarePanel';
 import { ResultPanel } from '../components/stand/ResultPanel';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { CodeTag } from '../components/ui/CodeTag';
-import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Button } from '../components/ui/Button';
 import { TpuMark } from '../components/ui/Logo';
@@ -18,6 +16,8 @@ import { PageFileDrop } from '../components/stand/PageFileDrop';
 import { firstError } from '../lib/log';
 import { validateFirmware } from '../lib/firmware';
 import { useSession } from '../session/SessionProvider';
+import { Tour } from '../components/onboarding/Tour';
+import { STAND_TOUR } from '../components/onboarding/steps';
 import { useStartSession } from '../session/useStartSession';
 import { api, type Board, type BoardHealth, type Session } from '../api';
 import { cn } from '../lib/cn';
@@ -57,14 +57,13 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
   if (!board) {
     return (
       <EmptyState
-        variant="dashed"
         iconTone="none"
         icon={<TpuMark className="size-16" />}
-        title="Плата не выбрана"
-        description="Такого стенда нет — выберите плату из списка."
+        title="Стенд не найден"
+        description="Выберите стенд из списка."
         action={
           <Link to="/boards" className={primaryLink}>
-            Выбрать плату <ArrowRight className="size-[18px]" />
+            Выбрать стенд <ArrowRight className="size-[18px]" />
           </Link>
         }
       />
@@ -77,15 +76,15 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
     return (
       <EmptyState
         icon={<Clock className="size-6" />}
-        title={`У вас идёт сеанс со стендом ${session.boardId}`}
-        description={`Одновременно можно работать только с одной платой. Если перейти на ${board.name.toLowerCase()}, текущий сеанс завершится.`}
+        title={`У вас открыт сеанс со стендом ${session.boardId}`}
+        description={`Одновременно можно работать только с одной платой. При переходе на ${board.name.toLowerCase()} текущий сеанс будет завершён.`}
         action={
           <>
             <Link to={`/boards/${session.boardId}`} className={outlineLink}>
-              К своему стенду
+              Вернуться к своему стенду
             </Link>
             <Button onClick={() => onStart(board)} disabled={starting} rightIcon={<ArrowRight className="size-[18px]" />}>
-              {starting ? 'Подключаемся…' : 'Перейти сюда'}
+              {starting ? 'Подключение…' : 'Перейти на стенд'}
             </Button>
           </>
         }
@@ -98,11 +97,11 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
       <EmptyState
         iconTone="amber"
         icon={<Clock className="size-6" />}
-        title="Вы уже работаете с этой платой"
-        description="Сеанс открыт на другом устройстве. Продолжите там или отключитесь от платы на том устройстве."
+        title="Сеанс открыт на другом устройстве"
+        description="Продолжите работу на том устройстве или завершите сеанс на нём."
         action={
           <Link to="/boards" className={primaryLink}>
-            Все платы
+            К списку стендов
           </Link>
         }
       />
@@ -115,15 +114,15 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
       <EmptyState
         iconTone="amber"
         icon={<Clock className="size-6" />}
-        title={`${board.name} занят`}
+        title={`${board.name} используется`}
         description={
           <>
-            Освободится в <span className="font-mono">{board.freeAt ?? '—'}</span>
+            Ожидаемое время освобождения: <span className="font-semibold tabular-nums text-ink">{board.freeAt ?? '—'}</span>
           </>
         }
         action={
           <Link to="/boards" className={primaryLink}>
-            Другая плата
+            Выбрать другой стенд
           </Link>
         }
       />
@@ -133,13 +132,12 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
   if (board.status === 'disabled') {
     return (
       <EmptyState
-        variant="dashed"
         icon={<WifiOff className="size-6" />}
         title={`${board.name} отключён`}
-        description="Администратор отключил плату — подключиться к ней сейчас нельзя."
+        description="Плата отключена администратором. Подключение временно недоступно."
         action={
           <Link to="/boards" className={primaryLink}>
-            Другая плата
+            Выбрать другой стенд
           </Link>
         }
       />
@@ -153,11 +151,31 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
         variant="darkGreen"
         iconTone="glass"
         icon={<WifiOff className="size-6" />}
-        title="Нет связи со стендом"
-        description="Прошивка и видео недоступны"
+        title="Связь со стендом отсутствует"
+        description="Прошивка и видеотрансляция временно недоступны."
         action={
           <Link to="/boards" className={cn(linkButton, 'border border-white/20 text-white hover:bg-white/10')}>
-            Другая плата
+            Выбрать другой стенд
+          </Link>
+        }
+      />
+    );
+  }
+
+  if (board.cooldownUntil) {
+    return (
+      <EmptyState
+        icon={<Clock className="size-6" />}
+        title="Повторное подключение временно недоступно"
+        description={
+          <>
+            Повторно подключиться к стенду можно через 20 минут после завершения сеанса. Стенд будет доступен вам с{' '}
+            <span className="font-semibold tabular-nums text-ink">{board.cooldownUntil}</span>. Другие стенды доступны сразу.
+          </>
+        }
+        action={
+          <Link to="/boards" className={outlineLink}>
+            Выбрать другой стенд
           </Link>
         }
       />
@@ -166,18 +184,17 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
 
   return (
     <EmptyState
-      variant="dashed"
       iconTone="none"
       icon={<TpuMark className="size-16" />}
-      title={`${board.name} свободен`}
+      title={`${board.name} доступен`}
       description={<span className="font-mono">{board.chip}</span>}
       action={
         <>
           <Link to="/boards" className={outlineLink}>
-            Все платы
+            К списку стендов
           </Link>
           <Button onClick={() => onStart(board)} disabled={starting} rightIcon={<ArrowRight className="size-[18px]" />}>
-            {starting ? 'Подключаемся…' : 'Начать работу'}
+            {starting ? 'Подключение…' : 'Начать работу'}
           </Button>
         </>
       }
@@ -186,12 +203,12 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
 }
 
 function ActiveStand({ board, session }: { board: Board; session: Session }) {
-  const { releaseSession } = useSession();
+  const { releaseSession, user } = useSession();
   const { reload } = useBoards();
   const toast = useToast();
   const navigate = useNavigate();
   const flash = useFlash();
-  const [health, setHealth] = useState<BoardHealth>({ online: true, camera: true });
+  const [health, setHealth] = useState<BoardHealth>({ online: true });
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
 
@@ -200,7 +217,7 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
   const release = async () => {
     await releaseSession(reload);
     setConfirmOpen(false);
-    toast({ tone: 'success', title: `${board.name} освобождён` });
+    toast({ tone: 'success', title: `${board.name} освобождён`, description: 'Сеанс завершён. Повторное подключение к этому стенду возможно через 20 минут.' });
     navigate('/boards');
   };
 
@@ -227,7 +244,7 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
       return;
     }
     void flash.upload(file).then((ok) => {
-      if (!ok) toast({ tone: 'error', title: 'Не удалось загрузить файл, попробуйте ещё раз' });
+      if (!ok) toast({ tone: 'error', title: 'Не удалось загрузить файл. Повторите попытку.' });
     });
   };
 
@@ -236,7 +253,7 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
     try {
       await api.reconnectBoard(board.id);
     } catch {
-      toast({ tone: 'error', title: 'Стенд не отвечает, попробуйте позже' });
+      toast({ tone: 'error', title: 'Стенд не отвечает. Попробуйте позже.' });
     } finally {
       setReconnecting(false);
     }
@@ -244,29 +261,25 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
 
   return (
     <>
-      <PageFileDrop
-        enabled={health.online && flash.status !== 'flashing' && flash.status !== 'uploading'}
-        onFile={dropOnPage}
-      />
+      <Tour id="stand" user={user?.login ?? ''} steps={STAND_TOUR} />
+      <PageFileDrop enabled={health.online && flash.status !== 'flashing' && flash.status !== 'uploading'} onFile={dropOnPage} />
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="mr-1 text-[40px] font-bold leading-none tracking-[-0.04em] sm:text-[52px]">{board.name}</h1>
-        <CodeTag tone="white">{board.chip}</CodeTag>
-        <StatusBadge kind="session" className="max-sm:hidden" />
       </div>
 
       <div className="mt-5 grid grid-cols-1 gap-3 sm:mt-7 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)] lg:gap-6">
-        <div className="lg:col-start-1 lg:row-start-1">
+        <div data-tour="video" className="min-w-0 rounded-card lg:col-start-1 lg:row-start-1">
           {health.online ? (
-            <VideoPanel live={health.camera} frameUrl={health.frameUrl} onRefresh={() => api.refreshCamera(board.id)} />
+            <VideoPanel boardId={board.id} />
           ) : (
             // Экран 09 — связь со стендом потеряна во время сеанса
             <EmptyState
               variant="darkGreen"
               iconTone="glass"
               icon={<WifiOff className="size-6" />}
-              title="Нет связи со стендом"
-              description="Прошивка и видео недоступны"
-              className="min-h-[220px] lg:min-h-[560px]"
+              title="Связь со стендом отсутствует"
+              description="Прошивка и видеотрансляция временно недоступны."
+              className="aspect-video w-full sm:min-h-[220px]"
               action={
                 <Button
                   variant="onDark"
@@ -274,7 +287,7 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
                   disabled={reconnecting}
                   leftIcon={<RotateCw className={cn('size-[18px]', reconnecting && 'animate-spin')} />}
                 >
-                  {reconnecting ? 'Подключаем…' : 'Переподключить'}
+                  {reconnecting ? 'Подключение…' : 'Подключиться повторно'}
                 </Button>
               }
             />
@@ -283,22 +296,30 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
 
         {/* Правая колонка закреплена: таймер и прошивка видны, пока листаешь лог */}
         <aside className="flex flex-col gap-3 sm:gap-5 lg:sticky lg:top-24 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:gap-6 lg:self-start">
-          <SessionTimerCard endsAt={session.endsAt} onRelease={() => setConfirmOpen(true)} />
-          <FirmwarePanel
-            status={flash.status}
-            firmware={flash.firmware}
-            recent={flash.recent}
-            onUpload={flash.upload}
-            onSelect={flash.select}
-            onClear={flash.clear}
-            onFlash={flash.flash}
-            error={flashError}
-            onShowLog={showLog}
-            disabled={!health.online}
-          />
+          <div data-tour="timer" className="rounded-card">
+            <SessionTimerCard
+              endsAt={session.endsAt}
+              totalSeconds={session.totalSeconds}
+              onRelease={() => setConfirmOpen(true)}
+            />
+          </div>
+          <div data-tour="firmware" className="rounded-card">
+            <FirmwarePanel
+              status={flash.status}
+              firmware={flash.firmware}
+              recent={flash.recent}
+              onUpload={flash.upload}
+              onSelect={flash.select}
+              onClear={flash.clear}
+              onFlash={flash.flash}
+              error={flashError}
+              onShowLog={showLog}
+              disabled={!health.online}
+            />
+          </div>
         </aside>
 
-        <div className="lg:col-start-1 lg:row-start-2">
+        <div data-tour="log" className="rounded-card lg:col-start-1 lg:row-start-2">
           <ResultPanel status={flash.status} progress={flash.progress} lines={flash.lines} boardId={board.id} />
         </div>
       </div>
@@ -308,8 +329,8 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
         title={`Освободить ${board.name.toLowerCase()}?`}
         description={
           flash.status === 'flashing'
-            ? 'Идёт прошивка — она будет прервана. Плата станет доступна другим.'
-            : 'Сеанс завершится, плата станет доступна другим.'
+            ? 'Текущая прошивка будет прервана. Плата станет доступна другим пользователям.'
+            : 'Сеанс будет завершён. Плата станет доступна другим пользователям.'
         }
         confirmLabel="Освободить"
         onCancel={() => setConfirmOpen(false)}

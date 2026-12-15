@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { ArrowLeftRight } from 'lucide-react';
 import { ApiError, type Board } from '../api';
 import { useBoards } from '../hooks/useBoards';
 import { useToast } from '../components/ui/Toast';
@@ -26,14 +27,14 @@ export function useStartSession() {
       await reload();
       navigate(`/boards/${board.id}`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-      if (switchedFrom) toast({ tone: 'success', title: `Сеанс со стендом ${switchedFrom} завершён`, description: `Вы работаете со стендом ${board.id}.` });
+      if (switchedFrom) toast({ tone: 'success', title: `Сеанс со стендом ${switchedFrom} завершён`, description: `Открыт сеанс со стендом ${board.id}.` });
     } catch (e) {
       await reload();
       if (e instanceof ApiError && e.code === 'board_taken') {
-        toast({ tone: 'warn', title: e.message, description: board.mine ? undefined : 'Выберите другую свободную плату.' });
+        toast({ tone: 'warn', title: e.message, description: board.mine ? undefined : 'Выберите другой доступный стенд.' });
         navigate(`/boards/${board.id}`);
       } else {
-        toast({ tone: 'error', title: e instanceof ApiError ? e.message : 'Не удалось занять плату' });
+        toast({ tone: 'error', title: e instanceof ApiError ? e.message : 'Не удалось подключиться к плате. Повторите попытку.' });
       }
     } finally {
       setStartingId(null);
@@ -53,8 +54,10 @@ export function useStartSession() {
     <ConfirmDialog
       open={switchTo !== null}
       title={`Перейти на ${switchTo?.name.toLowerCase() ?? 'другой стенд'}?`}
-      description={`Одновременно можно работать только с одной платой: сеанс со стендом ${current?.id ?? session?.boardId} завершится, плата станет доступна другим.`}
+      description={`Одновременно можно работать только с одной платой. Сеанс со стендом ${current?.id ?? session?.boardId} будет завершён, плата станет доступна другим пользователям.`}
       confirmLabel="Перейти"
+      tone="primary"
+      icon={<ArrowLeftRight className="size-6" />}
       onCancel={() => setSwitchTo(null)}
       onConfirm={async () => {
         const board = switchTo;

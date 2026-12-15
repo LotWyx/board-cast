@@ -1,15 +1,28 @@
 """Агент компьютера с платой: прошивка через quartus_pgm, камера.
 
-Принимает запросы только от backend (Bearer-токен AGENT_TOKEN). Локальная страница
-отладки (index.html, POST /flash) включается через LOCAL_UI=1.
+Принимает запросы только от backend (Bearer-ключ). Локальная страница отладки
+(index.html, POST /flash) включается через LOCAL_UI=1.
+
+Привязка к серверу. Ключ хранится в файле AGENT_TOKEN_FILE (или задаётся в AGENT_TOKEN).
+Пока ключа нет, агент печатает в консоль шестизначный код привязки. Администратор вводит
+его на сайте («Добавить стенд»), сервер передаёт агенту новый ключ (POST /pair), агент
+сохраняет его в файл. Привязать заново: python main.py --unpair (удаляет ключ).
+
+Камера (OpenCV) включается, пока к плате кто-то подключён (backend шлёт /camera/start
+и /camera/stop) или пока кадры запрашивают (/video, /snapshot), и выключается
+через CAMERA_IDLE_SECONDS после этого. Видео — MJPEG-поток /video; разрешение, качество
+и частоту кадров выбирает зритель (страница подстраивает их под скорость сети).
 """
 import hmac
 import json
 import os
 import queue
 import re
-import shlex
+import secrets
+import select
+import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -21,45 +34,309 @@ import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-AGENT_TOKEN = os.environ.get("AGENT_TOKEN")
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
+# Ключ, которым backend подписывает запросы. Задан в AGENT_TOKEN — привязка по коду выключена.
+AGENT_TOKEN_FILE = Path(os.environ.get("AGENT_TOKEN_FILE") or Path(__file__).with_name("agent-token"))
+AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip() or None
+PAIR_ATTEMPTS = 5          # неверных кодов подряд — и код меняется
+PAIR_FAIL_DELAY = 1.0      # пауза после неверного кода: перебор миллиона кодов займёт недели
 QUARTUS = os.environ.get("QUARTUS_PGM", r"D:\quartus\bin64\quartus_pgm.exe")
 CABLE = os.environ.get("CABLE", "")
 PORT = int(os.environ.get("AGENT_PORT", "9000"))
 MAX_SIZE = 50 * 1024 * 1024
 TIMEOUT = 120
-# Камера: аргументы входа ffmpeg, например "-f v4l2 -i /dev/video0"
-# или на Windows "-f dshow -i video=USB Camera". Пусто — камеры нет.
-CAMERA_INPUT = os.environ.get("CAMERA_INPUT", "")
-CAMERA_FPS = os.environ.get("CAMERA_FPS", "2")
-FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
-FRAME_PATH = Path(tempfile.gettempdir()) / f"boardcast-frame-{PORT}.jpg"
-FRAME_MAX_AGE = 10  # кадр старше этого — камера считается недоступной
+# Камера: номер (0 — первая, 1 — вторая) или путь к устройству (/dev/video0). off — камеры нет.
+CAMERA_INDEX = os.environ.get("CAMERA_INDEX", "0").strip()
+CAMERA_WIDTH = int(os.environ.get("CAMERA_WIDTH", "1280"))
+CAMERA_HEIGHT = int(os.environ.get("CAMERA_HEIGHT", "720"))
+CAMERA_FPS = float(os.environ.get("CAMERA_FPS", "30"))        # сколько кадров в секунду брать с камеры
+CAMERA_QUALITY = int(os.environ.get("CAMERA_QUALITY", "70"))   # качество JPEG по умолчанию, 1–100
+# Не давать камере снижать частоту кадров в темноте (Linux, V4L2 exposure_dynamic_framerate):
+# картинка при слабом свете темнее, зато все CAMERA_FPS кадров. 0 — оставить как в камере.
+CAMERA_STEADY_FPS = os.environ.get("CAMERA_STEADY_FPS", "1").strip() not in ("0", "false", "no", "")
+CAMERA_IDLE_SECONDS = 30      # без сеанса камера живёт столько после последнего запроса кадра
+CAMERA_STALL_SECONDS = 3      # камера не отдаёт кадры столько — считаем, что она отвалилась
+CAMERA_RETRY_SECONDS = 3      # пауза перед повторным открытием камеры после ошибки
 # Локальная страница отладки (index.html + /flash) только для запросов с 127.0.0.1/::1.
 # Выключена по умолчанию: за reverse proxy на той же машине все запросы выглядят локальными.
 LOCAL_UI = os.environ.get("LOCAL_UI", "0") == "1"
+# quartus_pgm запускается в псевдотерминале (Linux, macOS): вывод в файл или канал программы
+# обычно копят и отдают пачками, а в терминал — сразу по строке. 0 — писать в файл, как в Windows.
+QUARTUS_PTY = os.name == "posix" and os.environ.get("QUARTUS_PTY", "1").strip() not in ("0", "false", "no", "")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")   # цвета и управление курсором, если программа решит их слать
 HTML = Path(__file__).parent / "index.html"
 
 
-def camera_loop():
-    """ffmpeg постоянно перезаписывает один JPEG-кадр; при сбое перезапускается."""
-    cmd = [
-        FFMPEG, "-loglevel", "error", "-nostdin", *shlex.split(CAMERA_INPUT),
-        "-vf", f"fps={CAMERA_FPS},scale='min(1280,iw)':-2", "-q:v", "6",
-        "-f", "image2", "-update", "1", "-atomic_writing", "1", "-y", str(FRAME_PATH),
-    ]
-    while True:
+class CameraStream:
+    """Захват кадров с камеры в отдельном потоке; последний кадр (декодированный) — в self.image.
+
+    JPEG кодируется по запросу (jpeg()) под разрешение и качество зрителя и запоминается
+    до следующего кадра: кадры, которые никто не смотрит, не кодируются вовсе.
+    Ошибки не роняют агента: текст пишется в self.error, камера открывается заново
+    каждые CAMERA_RETRY_SECONDS, пока её не выключат.
+    """
+
+    def __init__(self, src: int | str | None = 0):
+        self.src = src            # None — камера не настроена
+        self.image = None         # последний кадр (numpy-массив BGR)
+        self._jpeg: dict[tuple[int, int], bytes] = {}   # (ширина, качество) → JPEG этого кадра
+        self.frame_id = 0         # растёт с каждым новым кадром
+        self.frame_time = 0.0     # когда снят последний кадр (time.time(), для клиента)
+        self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)   # будит /video на новом кадре
+        self.running = False
+        self.error: str | None = None
+        self.session = False      # к плате подключились: камера нужна до /camera/stop
+        self.last_view = 0.0      # последний запрос кадра (time.monotonic())
+        self._gen = 0             # поколение захвата: после stop() старый поток завершается
+
+    @property
+    def enabled(self) -> bool:
+        return self.src is not None
+
+    def start(self):
+        with self.lock:
+            if self.running or not self.enabled:
+                return
+            if cv2 is None:
+                self.error = "Не установлен OpenCV (pip install opencv-python-headless)"
+                return
+            self.running = True
+            self.error = None
+            self._gen += 1
+            gen = self._gen
+        threading.Thread(target=self._run, args=(gen,), daemon=True).start()
+
+    def _alive(self, gen: int) -> bool:
+        return self.running and self._gen == gen
+
+    def _fail(self, gen: int, message: str):
+        with self.changed:
+            if self._gen == gen:
+                self.error = message
+                self.image = None
+                self._jpeg = {}
+                self.changed.notify_all()
+
+    def _open(self):
+        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(self.src, backend)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        # MJPEG с камеры: 1280x720 при 30 кадрах/с по USB 2.0. Буфера два: с одним, пока
+        # кадр декодируется (~10 мс), камере некуда писать следующий, и теряется каждый
+        # второй кадр (15 вместо 30). Кадры забираются сразу, так что очередь не копится.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
+        if CAMERA_STEADY_FPS:
+            keep_frame_rate(self.src)
+        return cap
+
+    def _run(self, gen: int):
+        while self._alive(gen):
+            cap = self._open()
+            if cap is None:
+                self._fail(gen, f"Не удалось открыть камеру {self.src}. Проверьте подключение камеры, "
+                                f"занятость другой программой и значение CAMERA_INDEX.")
+            else:
+                try:
+                    self._update(gen, cap)
+                finally:
+                    cap.release()
+            # повтор после ошибки; stop() прерывает ожидание
+            deadline = time.monotonic() + CAMERA_RETRY_SECONDS
+            while self._alive(gen) and time.monotonic() < deadline:
+                time.sleep(0.2)
+
+    def _update(self, gen: int, cap):
+        """Читает все кадры (иначе копится очередь драйвера), декодирует не чаще CAMERA_FPS.
+        grab() без retrieve() не декодирует кадр — лишние кадры почти ничего не стоят."""
+        last_ok = time.monotonic()
+        next_encode = 0.0
+        while self._alive(gen):
+            if not cap.grab():
+                if time.monotonic() - last_ok > CAMERA_STALL_SECONDS:
+                    self._fail(gen, "Камера перестала передавать изображение. Проверьте подключение кабеля.")
+                    return
+                time.sleep(0.05)
+                continue
+            now = time.monotonic()
+            last_ok = now
+            # Допуск 10 мс: кадры камеры приходят с дрожанием. Без него при 15 из 30 кадров/с
+            # второй кадр приходит на долю миллисекунды раньше срока, и кодировался бы
+            # только каждый третий — 10 кадров/с вместо 15
+            if now < next_encode - 0.01:
+                continue
+            next_encode = now + 1 / CAMERA_FPS
+            ok, img = cap.retrieve()
+            if not ok:
+                continue
+            with self.changed:
+                if self._gen != gen:
+                    return
+                self.image = img
+                self._jpeg = {}
+                self.frame_id += 1
+                self.frame_time = time.time()
+                self.error = None
+                self.changed.notify_all()
+
+    def jpeg(self, width: int | None = None, quality: int | None = None) -> tuple[bytes | None, int, float]:
+        """Последний кадр в JPEG: (байты, id кадра, время съёмки). width меньше кадра —
+        уменьшается с сохранением пропорций. Зрители с одинаковыми настройками получают
+        один и тот же закодированный кадр."""
+        quality = quality or CAMERA_QUALITY
+        with self.lock:
+            img, frame_id, taken_at = self.image, self.frame_id, self.frame_time
+            if img is None:
+                return None, frame_id, taken_at
+            h, w = img.shape[:2]
+            width = w if not width or width >= w else width
+            cached = self._jpeg.get((width, quality))
+        if cached is not None:
+            return cached, frame_id, taken_at
+        if width < w:
+            height = max(2, round(h * width / w / 2) * 2)
+            img = cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if not ok:
+            return None, frame_id, taken_at
+        data = buf.tobytes()
+        with self.lock:
+            if self.frame_id == frame_id:
+                self._jpeg[(width, quality)] = data
+        return data, frame_id, taken_at
+
+    def get_frame(self) -> bytes | None:
+        return self.jpeg()[0]
+
+    def stop(self):
+        with self.changed:
+            self.running = False
+            self._gen += 1
+            self.image = None
+            self._jpeg = {}
+            self.error = None
+            self.changed.notify_all()
+
+    def touch(self):
+        """Кадры кто-то смотрит: включить камеру и не выключать ещё CAMERA_IDLE_SECONDS."""
+        self.last_view = time.monotonic()
+        self.start()
+
+    def wanted(self) -> bool:
+        return self.session or time.monotonic() - self.last_view < CAMERA_IDLE_SECONDS
+
+    def watch(self):
+        """Фоновый поток: включает и выключает камеру по сеансу и зрителям."""
+        while True:
+            if self.wanted():
+                self.start()
+            elif self.running:
+                self.stop()
+            time.sleep(1)
+
+    def state(self) -> dict:
+        with self.lock:
+            fresh = self.image is not None and time.time() - self.frame_time < CAMERA_STALL_SECONDS
+            return {
+                "enabled": self.enabled,
+                "session": self.session,
+                "running": self.running,
+                "ok": fresh,
+                "error": self.error if self.enabled else "Камера не настроена (CAMERA_INDEX=off)",
+            }
+
+
+V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903   # exposure_dynamic_framerate
+VIDIOC_S_CTRL = 0xC008561C                     # _IOWR('V', 28, struct v4l2_control)
+
+
+def keep_frame_rate(src: int | str | None) -> bool:
+    """Linux: выключает exposure_dynamic_framerate — в темноте многие веб-камеры удлиняют
+    выдержку и вместо 30 кадров/с отдают 15. Не получилось (Windows, камера без такой
+    настройки) — ничего страшного, камера работает как есть."""
+    if sys.platform != "linux" or src is None:
+        return False
+    path = f"/dev/video{src}" if isinstance(src, int) else src
+    try:
+        import fcntl
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
-        time.sleep(5)
+            fcntl.ioctl(fd, VIDIOC_S_CTRL, struct.pack("Ii", V4L2_CID_EXPOSURE_AUTO_PRIORITY, 0))
+        finally:
+            os.close(fd)
+        return True
+    except OSError:
+        return False
+
+
+def camera_source(value: str) -> int | str | None:
+    if value.lower() in ("", "off", "none", "-1"):
+        return None
+    return int(value) if value.isdigit() else value
+
+
+camera = CameraStream(camera_source(CAMERA_INDEX))
+
+
+# ---------- Привязка к серверу ----------
+
+pair_lock = threading.Lock()
+pair_code: str | None = None     # код, который вводит администратор; None — агент привязан
+pair_failures = 0
+
+
+def load_token() -> None:
+    """Ключ из AGENT_TOKEN или файла; нет ключа — новый код привязки."""
+    global AGENT_TOKEN
+    if not AGENT_TOKEN:
+        try:
+            AGENT_TOKEN = AGENT_TOKEN_FILE.read_text(encoding="utf-8").strip() or None
+        except FileNotFoundError:
+            AGENT_TOKEN = None
+    if AGENT_TOKEN:
+        print("Стенд привязан к серверу.", flush=True)
+    else:
+        new_pair_code()
+
+
+def new_pair_code() -> None:
+    global pair_code, pair_failures
+    pair_code = f"{secrets.randbelow(10**6):06d}"
+    pair_failures = 0
+    print(f"\n  Код привязки стенда: {pair_code[:3]} {pair_code[3:]}\n"
+          f"  Введите его на сайте: Стенды → ⋯ → Добавить стенд.\n", flush=True)
+
+
+def save_token(token: str) -> None:
+    """Атомарно, права 600: в файле секрет."""
+    AGENT_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=AGENT_TOKEN_FILE.parent, prefix=".agent-token-")
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+        os.replace(tmp, AGENT_TOKEN_FILE)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 @asynccontextmanager
 async def lifespan(_app):
-    if CAMERA_INPUT:
-        threading.Thread(target=camera_loop, daemon=True).start()
+    load_token()
+    if camera.enabled:
+        threading.Thread(target=camera.watch, daemon=True).start()
     yield
+    camera.stop()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -102,34 +379,114 @@ def run(args):
         return -1, str(e)
 
 
+class LineSplitter:
+    """Байты вывода → строки для emit; хвост без перевода строки ждёт следующего куска."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.collected: list[str] = []
+        self.tail = b""
+
+    def feed(self, chunk: bytes, final: bool = False):
+        self.tail += chunk
+        *lines, self.tail = self.tail.split(b"\n")
+        if final and self.tail:
+            lines.append(self.tail)
+            self.tail = b""
+        for raw in lines:
+            text = ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r")
+            self.collected.append(text)
+            self.emit(text)
+
+
 def run_streaming(cmd, workdir, emit, timeout, track=False):
     """Запускает процесс и отдаёт его вывод построчно через emit. Возвращает (код, вывод, таймаут).
+    track=True — процесс доступен для /abort."""
+    if QUARTUS_PTY:
+        return _run_pty(cmd, workdir, emit, timeout, track)
+    return _run_file(cmd, workdir, emit, timeout, track)
 
-    Вывод пишется в файл, а не в PIPE: wait() не зависнет, если у quartus_pgm
-    остались дочерние процессы, и буфер канала не переполнится. Файл читается по мере записи.
-    track=True — процесс доступен для /abort.
+
+def _run_pty(cmd, workdir, emit, timeout, track):
+    """Вывод через псевдотерминал: для quartus_pgm это терминал, и строки приходят сразу.
+
+    Читаем, пока жив сам процесс, и после его выхода забираем остаток без ожидания:
+    если дочерний процесс (например, jtagd) унаследовал терминал, конца вывода не будет.
     """
     global proc
+    import fcntl
+    import pty
+    import termios
+
+    out = LineSplitter(emit)
+    master, slave = pty.openpty()
+    try:
+        # широкий «экран»: в терминале программа могла бы переносить длинные строки
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 1000, 0, 0))
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, cwd=workdir)
+        except Exception as e:
+            emit(str(e))
+            return -1, str(e), False
+    finally:
+        os.close(slave)   # у нас копия не нужна, иначе чтение не узнает о закрытии терминала
+
+    def drain(wait: float) -> bool:
+        """Прочитать, что есть (ждать не дольше wait). False — терминал закрыт."""
+        ready, _, _ = select.select([master], [], [], wait)
+        if not ready:
+            return True
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:   # EIO: все, кто писал в терминал, его закрыли
+            return False
+        if not chunk:
+            return False
+        out.feed(chunk)
+        return True
+
+    if track:
+        proc = p
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        open_ = True
+        while p.poll() is None:
+            if open_:
+                open_ = drain(0.2)
+            else:
+                time.sleep(0.05)
+            if time.monotonic() > deadline:
+                p.kill()
+                p.wait()
+                timed_out = True
+                break
+        # процесс завершился — остаток вывода уже в буфере терминала
+        while open_ and select.select([master], [], [], 0.05)[0]:
+            open_ = drain(0)
+    finally:
+        if track:
+            proc = None
+        os.close(master)
+    out.feed(b"", final=True)
+    return p.returncode, "\n".join(out.collected), timed_out
+
+
+def _run_file(cmd, workdir, emit, timeout, track):
+    """Вывод в файл (Windows или QUARTUS_PTY=0): файл читается по мере записи. Не PIPE:
+    wait() не зависнет из-за дочерних процессов quartus_pgm, буфер канала не переполнится."""
+    global proc
     log_path = Path(workdir) / f"out-{uuid.uuid4().hex}.log"
-    collected: list[str] = []
+    out = LineSplitter(emit)
     pos = 0
-    tail = b""
 
     def pump(final=False):
-        nonlocal pos, tail
+        nonlocal pos
         with open(log_path, "rb") as f:
             f.seek(pos)
             chunk = f.read()
         pos += len(chunk)
-        tail += chunk
-        *lines, tail = tail.split(b"\n")
-        if final and tail:
-            lines.append(tail)
-            tail = b""
-        for raw in lines:
-            text = raw.decode("utf-8", errors="replace").rstrip("\r")
-            collected.append(text)
-            emit(text)
+        out.feed(chunk, final)
 
     with open(log_path, "wb") as log_file:
         try:
@@ -158,7 +515,7 @@ def run_streaming(cmd, workdir, emit, timeout, track=False):
         if track:
             proc = None
     pump(final=True)
-    return p.returncode, "\n".join(collected), timed_out
+    return p.returncode, "\n".join(out.collected), timed_out
 
 
 def get_cables():
@@ -244,16 +601,16 @@ def start_flash(file: UploadFile, board_id: str = ""):
     global flash_status_id, flash_error
     name = os.path.basename(file.filename or "")
     if not name.lower().endswith(".sof"):
-        return reply(400, False, "Нужен файл .sof")
+        return reply(400, False, "Требуется файл .sof.")
     data = file.file.read(MAX_SIZE + 1)
     if not data:
-        return reply(400, False, "Пустой файл")
+        return reply(400, False, "Файл не содержит данных.")
     if len(data) > MAX_SIZE:
-        return reply(413, False, "Файл слишком большой")
+        return reply(413, False, "Размер файла превышает допустимый.")
 
     with status_lock:
         if not lock.acquire(blocking=False):
-            return reply(409, False, "Плата занята, попробуйте через несколько секунд")
+            return reply(409, False, "Плата занята. Повторите попытку через несколько секунд.")
         flash_status_id = 1
         flash_error = None
     return FlashJob(data, name, board_id)
@@ -286,8 +643,10 @@ def status():
 @app.get("/check", dependencies=[Depends(require_token_or_local)])
 def check():
     cables, out = get_cables()
-    return {"ok": bool(cables), "cables": cables, "output": out, "camera": camera_ok()}
-
+    state = camera.state()
+    # camera: true — кадры идут, false — ошибка камеры, null — камера сейчас выключена или не настроена
+    ok_camera = True if state["ok"] else (False if state["running"] and state["error"] else None)
+    return {"ok": bool(cables), "cables": cables, "output": out, "camera": ok_camera, "camera_state": state}
 
 
 @app.post("/upload", dependencies=[Depends(require_token)])
@@ -303,7 +662,7 @@ def abort():
     global abort_requested
     p = proc
     if p is None or p.poll() is not None:
-        return reply(409, False, "Прошивка не идёт")
+        return reply(409, False, "Прошивка не выполняется.")
     abort_requested = True
     p.terminate()   # на Windows это сразу жёсткое завершение
     return {"ok": True}
@@ -311,24 +670,135 @@ def abort():
 
 # ---------- Камера ----------
 
-def camera_ok() -> bool:
-    try:
-        return bool(CAMERA_INPUT) and time.time() - FRAME_PATH.stat().st_mtime < FRAME_MAX_AGE
-    except OSError:
-        return False
+FIRST_FRAME_SECONDS = 8   # сколько ждать первый кадр после включения камеры
 
 
-@app.get("/snapshot", dependencies=[Depends(require_token_or_local)])
+def wait_frame(last_id: int, timeout: float, not_before: float = 0.0) -> str | None:
+    """Ждёт кадр новее last_id, снятый не раньше not_before (time.time()). None — кадр есть,
+    иначе текст ошибки ("" — просто не дождались)."""
+    def ready():
+        return camera.image is not None and camera.frame_id != last_id and camera.frame_time >= not_before
+    with camera.changed:
+        camera.changed.wait_for(
+            lambda: ready() or camera.error is not None or not camera.running, timeout=timeout)
+        if ready():
+            return None
+        if not camera.running:
+            return "Камера выключена"
+        return camera.error or ""
+
+
+def mjpeg_part(content: bytes, content_type: str = "image/jpeg", timestamp: float | None = None) -> bytes:
+    headers = f"--frame\r\nContent-Type: {content_type}\r\nContent-Length: {len(content)}\r\n"
+    if timestamp is not None:
+        # время съёмки (мс): по нему страница видит отставание и переподключается
+        headers += f"X-Timestamp: {int(timestamp * 1000)}\r\n"
+    return headers.encode() + b"\r\n" + content + b"\r\n"
+
+
+def mjpeg_generator(fps: float, width: int | None = None, quality: int | None = None):
+    """Только новые кадры и не чаще fps, в разрешении width и качестве quality. Если зритель
+    не успевает принимать, генератор стоит на yield, а следующим отдаёт уже самый свежий
+    кадр — промежуточные пропускаются. Ошибка камеры приходит последней частью
+    (application/json), после неё поток закрывается."""
+    last_id = 0
+    # интервал считается по времени съёмки, с допуском 10 мс на дрожание кадров камеры:
+    # при 15 из 30 кадров/с уходит ровно каждый второй кадр, без рывков
+    gap = max(0.0, 1 / fps - 0.01)
+    not_before = 0.0
+    while True:
+        camera.touch()
+        timeout = FIRST_FRAME_SECONDS if last_id == 0 else CAMERA_STALL_SECONDS + 1 + gap
+        error = wait_frame(last_id, timeout, not_before)
+        frame, frame_id, taken_at = camera.jpeg(width, quality) if error is None else (None, 0, 0.0)
+        if frame is None:
+            error = error or ("Камера не передала ни одного кадра." if last_id == 0
+                              else "Камера перестала отдавать кадры")
+            yield mjpeg_part(json.dumps({"error": error}, ensure_ascii=False).encode(), "application/json")
+            return
+        last_id = frame_id
+        not_before = taken_at + gap
+        yield mjpeg_part(frame, timestamp=taken_at)
+
+
+def require_camera():
+    if not camera.enabled:
+        raise HTTPException(404, "Камера не настроена")
+    camera.touch()
+
+
+@app.get("/video", dependencies=[Depends(require_token), Depends(require_camera)])
+def video_feed(fps: float = Query(CAMERA_FPS, gt=0, le=60),
+               width: int | None = Query(None, ge=160, le=3840),
+               quality: int | None = Query(None, ge=20, le=95)):
+    if camera.error and camera.image is None:
+        raise HTTPException(503, camera.error)
+    return StreamingResponse(
+        mjpeg_generator(fps, width, quality),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/snapshot", dependencies=[Depends(require_token_or_local), Depends(require_camera)])
 def snapshot():
-    if not CAMERA_INPUT:
-        return reply(404, False, "Камера не настроена")
-    if not camera_ok():
-        return reply(503, False, "Нет кадров с камеры")
-    try:
-        data = FRAME_PATH.read_bytes()
-    except OSError:
-        return reply(503, False, "Нет кадров с камеры")
-    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    frame = camera.get_frame()
+    if frame is None:
+        error = wait_frame(0, FIRST_FRAME_SECONDS)
+        frame = camera.get_frame() if error is None else None
+        if frame is None:
+            return reply(503, False, error or "Нет кадров с камеры")
+    return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/camera/start", dependencies=[Depends(require_token)])
+def camera_start():
+    """К плате подключились: камера включается и работает до /camera/stop."""
+    camera.session = True
+    camera.start()
+    return camera.state()
+
+
+@app.post("/camera/stop", dependencies=[Depends(require_token)])
+def camera_stop():
+    """От платы отключились: камера выключается, если кадры больше никто не смотрит."""
+    camera.session = False
+    camera.last_view = 0.0
+    camera.stop()
+    return camera.state()
+
+
+@app.post("/pair")
+def pair(body: dict):
+    """Сервер передаёт ключ вместе с кодом привязки, который администратор видит в консоли агента."""
+    global AGENT_TOKEN, pair_code, pair_failures
+    code = re.sub(r"\D", "", str(body.get("code", "")))
+    token = str(body.get("token", ""))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+        return reply(422, False, "Неверный ключ")
+    with pair_lock:
+        if AGENT_TOKEN or pair_code is None:
+            return reply(409, False, "Стенд уже привязан к серверу")
+        if not hmac.compare_digest(code.encode(), pair_code.encode()):
+            pair_failures += 1
+            time.sleep(PAIR_FAIL_DELAY)
+            if pair_failures >= PAIR_ATTEMPTS:
+                new_pair_code()
+                return reply(403, False, "Неверный код привязки. На стенде показан новый код")
+            return reply(403, False, "Неверный код привязки")
+        try:
+            save_token(token)
+        except OSError as e:
+            return reply(500, False, f"Не удалось сохранить ключ: {e}")
+        AGENT_TOKEN, pair_code = token, None
+    print("Стенд привязан к серверу.", flush=True)
+    return reply(200, True, "Стенд привязан")
+
+
+@app.get("/pair", dependencies=[Depends(require_token_or_local)])
+def pair_status():
+    """Код привязки для локальной страницы (LOCAL_UI=1); привязан — code: null."""
+    return {"paired": bool(AGENT_TOKEN), "code": pair_code}
 
 
 # ---------- Локальная страница отладки ----------
@@ -348,4 +818,10 @@ def index(request: Request):
 
 
 if __name__ == "__main__":
+    if "--unpair" in sys.argv[1:]:
+        AGENT_TOKEN_FILE.unlink(missing_ok=True)
+        print(f"Ключ удалён ({AGENT_TOKEN_FILE}). При запуске агент покажет новый код привязки.")
+        if os.environ.get("AGENT_TOKEN"):
+            print("Внимание: задан AGENT_TOKEN — пока он задан, привязка по коду не работает.")
+        sys.exit(0)
     uvicorn.run(app, host="0.0.0.0", port=PORT)

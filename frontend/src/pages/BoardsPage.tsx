@@ -6,42 +6,47 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { Button } from '../components/ui/Button';
 import { useBoards } from '../hooks/useBoards';
 import { useSession } from '../session/SessionProvider';
+import { Tour } from '../components/onboarding/Tour';
+import { BOARDS_TOUR } from '../components/onboarding/steps';
 import { useStartSession } from '../session/useStartSession';
 import type { Board } from '../api';
 import { cn } from '../lib/cn';
+import { AdminBoardsProvider } from '../hooks/useAdminBoards';
+import { BoardsBulkMenu } from '../components/admin/BoardDetails';
 
-type Filter = 'all' | 'free';
-type Group = 'mine' | 'free' | 'busy' | 'unavailable';
-
-/** Группы в порядке показа: свой стенд, свободные, занятые, недоступные */
-const GROUPS: { key: Group; title: string; dot: string }[] = [
-  { key: 'mine', title: 'Ваш стенд', dot: 'bg-brand shadow-[0_0_0_4px_rgb(40_190_70/0.18)]' },
-  { key: 'free', title: 'Свободные', dot: 'bg-brand shadow-[0_0_0_4px_rgb(40_190_70/0.18)]' },
-  { key: 'busy', title: 'Заняты', dot: 'bg-busy-dot shadow-[0_0_0_4px_rgb(224_122_18/0.16)]' },
-  { key: 'unavailable', title: 'Недоступны', dot: 'border-[1.5px] border-muted/70' },
-];
-
-function groupOf(board: Board, sessionBoardId: string | undefined): Group {
-  if (board.id === sessionBoardId) return 'mine';
-  if (board.status === 'free') return 'free';
-  if (board.status === 'busy') return 'busy';
-  return 'unavailable';
-}
+type Filter = 'all' | 'free' | 'disabled';
 
 const grid = 'grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 xl:grid-cols-4';
 
+/** Администратору — те же «Стенды» плюс управление: панель у каждой карточки и общие действия */
 export function BoardsPage() {
+  const { user } = useSession();
+  return user?.role === 'admin' ? (
+    <AdminBoardsProvider>
+      <BoardsList admin />
+    </AdminBoardsProvider>
+  ) : (
+    <BoardsList admin={false} />
+  );
+}
+
+function BoardsList({ admin }: { admin: boolean }) {
   const { boards, loading, error, reload } = useBoards();
-  const { session } = useSession();
+  const { session, user } = useSession();
   const { start, startingId, switchDialog } = useStartSession();
   const [filter, setFilter] = useState<Filter>('all');
 
-  const groups = useMemo(() => {
-    const byGroup = new Map<Group, Board[]>(GROUPS.map((g) => [g.key, []]));
-    for (const board of boards) byGroup.get(groupOf(board, session?.boardId))!.push(board);
-    return GROUPS.map((g) => ({ ...g, boards: byGroup.get(g.key)! }))
-      .filter((g) => g.boards.length > 0)
-      .filter((g) => filter === 'all' || g.key === 'free' || g.key === 'mine');
+  // одна общая сетка по порядку номеров; свой стенд — первым
+  const shown = useMemo(() => {
+    const mineId = session?.boardId;
+    const list = boards.filter((b) =>
+      filter === 'all'
+        ? true
+        : filter === 'disabled'
+          ? b.status === 'disabled'
+          : (b.status === 'free' && !b.cooldownUntil) || b.id === mineId,
+    );
+    return [...list.filter((b) => b.id === mineId), ...list.filter((b) => b.id !== mineId)];
   }, [boards, filter, session]);
 
   // ближайшее освобождение среди занятых (время в формате «чч:мм» сравнивается как строка)
@@ -49,16 +54,27 @@ export function BoardsPage() {
     boards
       .filter((b) => b.status === 'busy' && b.freeAt)
       .map((b) => b.freeAt!)
-      .sort()[0] ?? '—';
-  const freeCount = boards.filter((b) => b.status === 'free').length;
+      .sort()[0];
+  // свои недавние стенды: занять снова можно с указанного времени
+  const nearestCooldown = boards
+    .filter((b) => b.status === 'free' && b.cooldownUntil)
+    .map((b) => b.cooldownUntil!)
+    .sort()[0];
+  const freeCount = boards.filter((b) => b.status === 'free' && !b.cooldownUntil).length;
 
   const filters: TabOption<Filter>[] = [
     { value: 'all', label: 'Все', count: loading ? undefined : boards.length },
-    { value: 'free', label: 'Свободные', count: loading ? undefined : freeCount },
+    { value: 'free', label: 'Доступные', count: loading ? undefined : freeCount },
   ];
+  // отключённые стенды видит только администратор
+  const disabledCount = boards.filter((b) => b.status === 'disabled').length;
+  if (admin && (disabledCount > 0 || filter === 'disabled')) {
+    filters.push({ value: 'disabled', label: 'Отключённые', count: loading ? undefined : disabledCount });
+  }
 
-  const card = (board: Board) => (
-    <li key={board.id}>
+  // карточки появляются «волной»: у каждой следующей небольшая задержка (не больше 0,36 с)
+  const card = (board: Board, index: number) => (
+    <li key={board.id} className="animate-rise-in" style={{ animationDelay: `${Math.min(index, 12) * 30}ms` }}>
       <BoardCard
         board={board}
         mine={board.id === session?.boardId}
@@ -71,15 +87,23 @@ export function BoardsPage() {
 
   return (
     <>
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-[44px] font-bold leading-none tracking-[-0.04em] sm:text-[52px]">Платы</h1>
-        <SegmentedTabs label="Фильтр плат" options={filters} value={filter} onChange={setFilter} className="w-full sm:w-auto" />
+      {/* телефон: заголовок и «⋯» в одной строке, вкладки — на всю ширину ниже; с sm — всё в одну строку */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-5">
+        <h1 className="mr-auto text-[44px] font-bold leading-none tracking-[-0.04em] sm:text-[52px]">Стенды</h1>
+        <div data-tour="filter" className="order-3 w-full rounded-full sm:order-2 sm:w-auto">
+          <SegmentedTabs label="Фильтр стендов" options={filters} value={filter} onChange={setFilter} className="w-full" />
+        </div>
+        {admin && (
+          <div className="order-2 sm:order-3">
+            <BoardsBulkMenu />
+          </div>
+        )}
       </div>
+      {!loading && <Tour id="boards" user={user?.login ?? ''} steps={BOARDS_TOUR} />}
 
       {error ? (
         <EmptyState
           className="mt-8"
-          variant="dashed"
           icon={<Cpu className="size-6" />}
           title={error}
           action={
@@ -94,33 +118,37 @@ export function BoardsPage() {
             <li key={i} className="h-[300px] animate-pulse rounded-card bg-white/70" />
           ))}
         </ul>
-      ) : groups.length > 0 ? (
-        <div className="mt-6 flex flex-col gap-8 sm:mt-8 sm:gap-10">
-          {groups.map((g) => (
-            <section key={g.key} aria-labelledby={`group-${g.key}`}>
-              <h2 id={`group-${g.key}`} className="mb-4 flex items-center gap-3 text-[22px] font-bold tracking-[-0.01em]">
-                <span aria-hidden className={cn('size-2.5 rounded-full', g.dot)} />
-                {g.title}
-                <span className="rounded-full bg-white px-2.5 py-0.5 text-[15px] font-semibold text-muted shadow-[0_2px_8px_rgb(20_20_20/0.06)]">
-                  {g.boards.length}
-                </span>
-              </h2>
-              <ul className={grid}>{g.boards.map(card)}</ul>
-            </section>
-          ))}
-        </div>
+      ) : shown.length > 0 ? (
+        <ul className={cn(grid, 'mt-6 sm:mt-8')}>{shown.map(card)}</ul>
       ) : (
         <EmptyState
           className="mt-8"
-          variant="dashed"
           icon={<Cpu className="size-6" />}
-          title={boards.length ? 'Все платы заняты' : 'Плат пока нет'}
+          title={
+            !boards.length
+              ? 'Стенды отсутствуют'
+              : filter === 'disabled'
+                ? 'Отключённые стенды отсутствуют'
+                : 'Доступные стенды отсутствуют'
+          }
           description={
-            boards.length ? (
+            !boards.length ? (
+              admin ? (
+                'Добавьте стенд через меню рядом с фильтром: укажите код платы и адрес агента.'
+              ) : undefined
+            ) : filter === 'disabled' ? undefined : nearest ? (
               <>
-                Ближайшая освободится в <span className="font-mono">{nearest}</span>
+                Ближайший стенд освободится в <span className="font-semibold tabular-nums text-ink">{nearest}</span>. Чтобы
+                получить уведомление, нажмите на колокольчик на карточке стенда.
               </>
-            ) : undefined
+            ) : nearestCooldown ? (
+              <>
+                Повторное подключение к стенду возможно с{' '}
+                <span className="font-semibold tabular-nums text-ink">{nearestCooldown}</span>.
+              </>
+            ) : (
+              'Стенды временно недоступны. Повторите попытку позже.'
+            )
           }
           action={
             boards.length ? (

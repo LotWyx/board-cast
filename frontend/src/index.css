@@ -32,6 +32,41 @@
   --shadow-brand: 0 12px 28px -10px rgb(40 190 70 / 0.65);
   --shadow-brand-hover: 0 16px 32px -10px rgb(40 190 70 / 0.75);
   --shadow-dark: 0 20px 40px -20px rgb(14 18 14 / 0.6);
+
+  /* Движение: одна мягкая кривая «быстро начать — плавно остановиться» для всех переходов */
+  --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --default-transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  --default-transition-duration: 250ms;
+
+  /* backwards, не both: после анимации transform снимается и не создаёт лишний слой */
+  --animate-rise-in: rise-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  --animate-page-in: page-in 0.4s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  --animate-toast-in: toast-in 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-toast-timer: toast-timer 6s linear both;
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(0.985);
+    }
+  }
+  @keyframes page-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(0.97);
+    }
+  }
+  @keyframes toast-timer {
+    to {
+      transform: scaleX(0);
+    }
+  }
 }
 
 /* Градиенты макета */
@@ -64,6 +99,50 @@ html {
 body {
   background-color: var(--color-surface);
   color: var(--color-ink);
+}
+
+/* Без жёлтой подсветки автозаполнения: Firefox красит поле фильтром,
+   Chrome/Safari — фоном (его смену откладываем «навсегда» переходом) */
+input:autofill,
+input:-webkit-autofill {
+  filter: none;
+  -webkit-text-fill-color: var(--color-ink);
+  caret-color: var(--color-ink);
+  transition:
+    background-color 600000s 0s,
+    color 600000s 0s;
+}
+
+/* Ключевые кадры вне @theme: на них ссылаются обычные правила и произвольные animate-[…], Tailwind их не вырезает */
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Модальные окна: окно мягко всплывает, затемнение проявляется */
+dialog[open] {
+  animation: dialog-in 0.32s var(--ease-smooth) both;
+}
+dialog[open]::backdrop {
+  animation: fade-in 0.32s ease-out both;
 }
 
 /* Пока открыто модальное окно, страница под ним не прокручивается */

@@ -1,3 +1,7 @@
+import type { VideoLevel } from '../lib/videoQuality';
+
+export type { VideoLevel };
+
 /** disabled — отключена администратором (такие платы видит только администратор) */
 export type BoardStatus = 'free' | 'busy' | 'offline' | 'disabled';
 
@@ -12,14 +16,16 @@ export interface Board {
   snapshotUrl?: string;
   /** Сервер считает плату занятой мной (сеанс может быть открыт на другом устройстве) */
   mine?: boolean;
+  /** После своего сеанса снова занять эту плату можно не сразу: с какого времени, «чч:мм» */
+  cooldownUntil?: string;
 }
 
-/** student — обычный аккаунт, admin — ещё и админ-панель */
+/** student — обычный аккаунт, admin — ещё и управление стендами и журнал */
 export type Role = 'student' | 'admin';
 
 export interface User {
   login: string;
-  /** ФИО, если заполнено, иначе логин */
+  /** ФИО, если заполнено, иначе почта */
   name: string;
   initials: string;
   role: Role;
@@ -34,6 +40,8 @@ export interface SessionTiming {
   expiresAt: number;
   /** Когда спросить «Хотите продлить сеанс?»; null — раньше закончится время сеанса */
   idleWarningAt: number | null;
+  /** Полная длительность сеанса, с — цвет таймера зависит от доли оставшегося времени */
+  totalSeconds?: number;
 }
 
 export interface Session extends SessionTiming {
@@ -50,9 +58,22 @@ export interface StartedSession {
 
 export interface BoardHealth {
   online: boolean;
-  camera: boolean;
-  /** Последний кадр с камеры (object URL); нет — показываем заглушку */
-  frameUrl?: string;
+}
+
+/** Состояние видео с камеры стенда */
+export type CameraState =
+  | { kind: 'connecting' }
+  /** level — разрешение, качество и частота видео; reduced — снижено, потому что сеть не успевает */
+  | { kind: 'live'; level: VideoLevel; reduced: boolean }
+  /** retrying — подключимся снова сами; иначе только по кнопке */
+  | { kind: 'error'; message: string; retrying: boolean };
+
+export interface CameraHandlers {
+  /** Новый кадр (JPEG). Без кадров при kind = live (демо) — показываем иллюстрацию */
+  onFrame(frame: Blob): void;
+  onState(state: CameraState): void;
+  /** Видео отстало на lagSeconds и переподключено к живому кадру; level — новое качество */
+  onCatchUp?(lagSeconds: number, level: VideoLevel, reduced: boolean): void;
 }
 
 /** Файл прошивки, уже загруженный на сервер */
@@ -87,7 +108,7 @@ export interface Person {
 
 export interface BoardCastApi {
   /**
-   * Вход по логину и паролю (самостоятельной регистрации нет).
+   * Вход по почте ТПУ (можно без @tpu.ru) и паролю (самостоятельной регистрации нет).
    * remember — «Запомнить меня»: токен хранится в localStorage, а не до закрытия вкладки (срок задаёт сервер).
    */
   login(login: string, password: string, remember: boolean): Promise<User>;
@@ -112,7 +133,8 @@ export interface BoardCastApi {
   /** Подписка на состояние стенда (связь, камера). Возвращает функцию отписки. */
   watchBoard(boardId: string, cb: (health: BoardHealth) => void): () => void;
   reconnectBoard(boardId: string): Promise<BoardHealth>;
-  refreshCamera(boardId: string): Promise<BoardHealth>;
+  /** Видео с камеры стенда, пока к нему подключены. Возвращает функцию остановки. */
+  openCamera(boardId: string, handlers: CameraHandlers): () => void;
 
   uploadFirmware(file: File): Promise<FirmwareRef>;
   /** Файлы, выбранные в этой вкладке (на сервере прошивки не хранятся) */
@@ -120,11 +142,11 @@ export interface BoardCastApi {
   /** Запускает прошивку; строки лога приходят потоком. Возвращает функцию отмены. */
   flash(boardId: string, firmwareId: string, handlers: FlashHandlers): () => void;
 
-  /** Админ-панель (роль admin) */
+  /** Панель администратора (роль admin) */
   admin: AdminApi;
 }
 
-// ---------- Админ-панель ----------
+// ---------- Панель администратора ----------
 
 export interface AdminBoard {
   /** board_id бэкенда */
@@ -136,6 +158,8 @@ export interface AdminBoard {
   enabled: boolean;
   /** Описана в hosts.json (адрес и токен агента) */
   configured: boolean;
+  /** Ошибка в hosts.json (повторяется код или адрес агента): плата не используется */
+  configError?: string | null;
   agentUrl: string | null;
   /** Проверка связи board-worker проходит */
   available: boolean;
@@ -183,7 +207,7 @@ export interface BoardVisit {
   lastActivityAt: string;
   endedAt: string | null;
   endReason: EndReason | null;
-  /** Логин того, кто завершил сеанс (администратор или сам пользователь) */
+  /** Почта того, кто завершил сеанс (администратор или сам пользователь) */
   endedBy: string | null;
   active: boolean;
   /** Длительность на момент ответа сервера */
@@ -198,7 +222,7 @@ export interface VisitFilter {
   from?: string;
   to?: string;
   active?: boolean;
-  /** ФИО, логин или код платы */
+  /** ФИО, почта или код платы */
   q?: string;
   limit?: number;
   offset?: number;
@@ -211,30 +235,6 @@ export interface VisitStats {
   flashes: number;
   lastStartedAt: string;
   active: boolean;
-}
-
-/** login — вошёл, failed — неудачная попытка, logout — вышел */
-export type LoginEvent = 'login' | 'failed' | 'logout';
-
-export interface LoginRecord {
-  id: number;
-  at: string;
-  event: LoginEvent;
-  /** Введённый логин (у неудачной попытки такого пользователя может не быть) */
-  login: string;
-  ip: string | null;
-  userAgent: string;
-  user: Person | null;
-}
-
-export interface LoginFilter {
-  event?: LoginEvent;
-  from?: string;
-  to?: string;
-  /** Логин, ФИО или IP */
-  q?: string;
-  limit?: number;
-  offset?: number;
 }
 
 export interface Account {
@@ -256,8 +256,6 @@ export interface AdminApi {
   boards(): Promise<AdminBoard[]>;
   /** Включить или отключить плату; отключение завершает сеанс на ней */
   setEnabled(boardId: number, enabled: boolean): Promise<AdminBoard>;
-  /** Переименовать (код должен совпадать с записью в hosts.json) */
-  renameBoard(boardId: number, code: string): Promise<AdminBoard>;
   deleteBoard(boardId: number): Promise<void>;
   /** Отключить все платы разом; возвращает, сколько сеансов завершено */
   disableAll(): Promise<{ disabled: number; sessionsEnded: number }>;
@@ -267,16 +265,14 @@ export interface AdminApi {
   /** Проверить связь с компьютером стенда прямо сейчас */
   checkBoard(boardId: number): Promise<AgentCheck>;
   abortFlash(boardId: number): Promise<void>;
-  /** Кадр с камеры (object URL, освободить через URL.revokeObjectURL) или null */
-  cameraFrame(boardId: number): Promise<string | null>;
-  /** Завести в БД платы из hosts.json */
-  syncBoards(): Promise<{ configured: string[]; added: string[] }>;
+  /** Видео с камеры стенда — тот же поток, что у студента, но без сеанса. Возвращает «остановить» */
+  openCamera(boardId: number, handlers: CameraHandlers): () => void;
+  /** Добавить стенд: сервер привязывает агента по коду с экрана стенда и записывает стенд в hosts.json */
+  addBoard(code: string, url: string, pairCode: string): Promise<AdminBoard>;
 
   visits(filter: VisitFilter): Promise<{ items: BoardVisit[]; total: number }>;
   visitStats(filter: VisitFilter): Promise<VisitStats[]>;
-  logins(filter: LoginFilter): Promise<{ items: LoginRecord[]; total: number }>;
 
-  accounts(): Promise<Account[]>;
 }
 
 export class ApiError extends Error {

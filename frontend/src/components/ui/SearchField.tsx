@@ -4,8 +4,8 @@ import { cn } from '../../lib/cn';
 export function SearchField({
   value,
   onChange,
-  placeholder = 'ФИО или логин',
-  label = 'Поиск по ФИО, логину или группе',
+  placeholder = 'ФИО или почта',
+  label = 'Поиск по ФИО или почте',
   className,
 }: {
   value: string;

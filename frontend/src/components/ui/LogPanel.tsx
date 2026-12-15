@@ -103,10 +103,10 @@ export function LogPanel({ title = 'quartus_pgm', lines, state, downloadName = '
           {title}
         </div>
         <div className="flex">
-          <IconButton label="Скачать лог (.txt)" tone="ghostDark" onClick={download} disabled={empty}>
+          <IconButton label="Скачать журнал (.txt)" tone="ghostDark" onClick={download} disabled={empty}>
             <Download className="size-[18px]" />
           </IconButton>
-          <IconButton label={copied ? 'Скопировано' : 'Скопировать лог'} tone="ghostDark" onClick={copy} disabled={empty}>
+          <IconButton label={copied ? 'Скопировано' : 'Скопировать журнал'} tone="ghostDark" onClick={copy} disabled={empty}>
             {copied ? <Check className="size-[18px] text-brand-light" /> : <Copy className="size-[18px]" />}
           </IconButton>
         </div>
@@ -124,7 +124,7 @@ export function LogPanel({ title = 'quartus_pgm', lines, state, downloadName = '
         className="focus-ring max-h-[320px] min-h-[180px] overflow-y-auto px-5 py-4 font-mono text-[13px] font-medium leading-6 [overflow-wrap:anywhere] sm:min-h-[220px]"
       >
         {empty ? (
-          <p className="text-white/55">$ ожидание прошивки…</p>
+          <p className="text-white/55">$ ожидание запуска прошивки…</p>
         ) : (
           lines.map((line, i) => (
             <p key={i} data-line={i} className={cn('rounded transition-colors duration-700', toneClass[line.tone])}>

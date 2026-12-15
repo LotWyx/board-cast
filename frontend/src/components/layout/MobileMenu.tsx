@@ -1,13 +1,13 @@
 import { useEffect } from 'react';
 import { Link, useMatch } from 'react-router-dom';
-import { ArrowRight, LayoutGrid, ShieldCheck, X, type LucideIcon } from 'lucide-react';
+import { ArrowRight, CircleHelp, LayoutGrid, ScrollText, X, type LucideIcon } from 'lucide-react';
 import { BoardCastWordmark, TpuMark } from '../ui/Logo';
 import { Button, IconButton } from '../ui/Button';
 import { Avatar } from '../ui/Avatar';
 import { Modal } from '../ui/Modal';
 import { useCountdown } from '../../hooks/useCountdown';
 import { formatDuration } from '../../lib/format';
-import { timerTone } from '../../lib/session';
+import { sessionBackground, timerTextColor, timerTone } from '../../lib/session';
 import { cn } from '../../lib/cn';
 import type { Board, Session, User } from '../../api';
 
@@ -19,9 +19,11 @@ interface MobileMenuProps {
   onBoardsList: boolean;
   onClose: () => void;
   onLogout: () => void;
+  /** Показать обучение ещё раз */
+  onShowTour: () => void;
 }
 
-export function MobileMenu({ open, user, session, sessionBoard, onBoardsList, onClose, onLogout }: MobileMenuProps) {
+export function MobileMenu({ open, user, session, sessionBoard, onBoardsList, onClose, onLogout, onShowTour }: MobileMenuProps) {
   // меню только для узких экранов: при расширении окна закрываем
   useEffect(() => {
     if (!open) return;
@@ -60,18 +62,29 @@ export function MobileMenu({ open, user, session, sessionBoard, onBoardsList, on
             <span className="inline-flex size-12 items-center justify-center rounded-2xl bg-surface">
               <LayoutGrid className="size-5" />
             </span>
-            <span className="flex-1 text-2xl font-bold tracking-[-0.01em]">Платы</span>
+            <span className="flex-1 text-2xl font-bold tracking-[-0.01em]">Стенды</span>
             {onBoardsList && <span aria-hidden className="size-2.5 rounded-full bg-brand" />}
           </Link>
 
-          {user.role === 'admin' && <MenuLink to="/admin" icon={ShieldCheck} label="Админ-панель" onClick={onClose} />}
+          {user.role === 'admin' && <MenuLink to="/journal" icon={ScrollText} label="Журнал" onClick={onClose} />}
 
           {session && <SessionLink session={session} board={sessionBoard} onClick={onClose} />}
+
+          <button
+            type="button"
+            onClick={onShowTour}
+            className="focus-ring flex min-h-20 cursor-pointer items-center gap-4 rounded-[24px] bg-white px-5 py-4 text-left shadow-card transition-all duration-200 hover:bg-white/80 active:scale-[0.99]"
+          >
+            <span className="inline-flex size-12 items-center justify-center rounded-2xl bg-surface">
+              <CircleHelp className="size-5" />
+            </span>
+            <span className="flex-1 text-2xl font-bold tracking-[-0.01em]">Как пользоваться</span>
+          </button>
         </nav>
 
         <div className="mt-auto flex items-center gap-3 rounded-[24px] bg-white p-3 shadow-card">
           <Avatar initials={user.initials} size="lg" />
-          <span className="min-w-0 flex-1 truncate text-base text-muted">{user.name}</span>
+          <span className="min-w-0 flex-1 truncate text-base font-semibold text-ink">{user.name}</span>
           <Button variant="muted" size="sm" onClick={onLogout}>
             Выйти
           </Button>
@@ -101,12 +114,15 @@ function MenuLink({ to, icon: Icon, label, onClick }: { to: string; icon: Lucide
 
 function SessionLink({ session, board, onClick }: { session: Session; board: Board | undefined; onClick: () => void }) {
   const seconds = useCountdown(session.endsAt);
-  const tone = timerTone(seconds);
+  const tone = timerTone(seconds, session.totalSeconds);
   return (
     <Link
       to={`/boards/${session.boardId}`}
       onClick={onClick}
-      className="focus-ring group flex items-center gap-4 rounded-[24px] bg-forest-gradient px-5 py-5 text-white shadow-dark transition-all duration-200 hover:brightness-110 active:scale-[0.99]"
+      className={cn(
+        'focus-ring group flex items-center gap-4 rounded-[24px] px-5 py-5 text-white shadow-dark transition-all duration-200 hover:brightness-110 active:scale-[0.99]',
+        sessionBackground[tone],
+      )}
     >
       <span className="flex flex-1 flex-col gap-1.5">
         <span className="flex items-center gap-2.5 text-2xl font-bold tracking-[-0.01em]">
@@ -116,7 +132,7 @@ function SessionLink({ session, board, onClick }: { session: Session; board: Boa
         <span
           className={cn(
             'font-mono text-base tabular-nums',
-            tone === 'normal' ? 'text-brand-light' : tone === 'warn' ? 'text-busy-dot' : 'text-live',
+            timerTextColor[tone],
           )}
         >
           {formatDuration(seconds)}

@@ -3,14 +3,14 @@ import type { AdminBoard, EndReason, Role } from '../api';
 export const ROLE_LABEL: Record<Role, string> = { student: 'Студент', admin: 'Администратор' };
 
 export const END_REASON_LABEL: Record<EndReason, string> = {
-  released: 'Отключился сам',
-  switched: 'Перешёл на другую плату',
-  expired: 'Истекли 90 минут',
-  idle: 'Неактивность',
-  board_offline: 'Стенд потерял связь',
-  board_disabled: 'Плату отключил администратор',
-  board_deleted: 'Плату удалил администратор',
-  admin: 'Освободил администратор',
+  released: 'Завершён пользователем',
+  switched: 'Переход на другую плату',
+  expired: 'Истёк лимит времени',
+  idle: 'Завершён из-за бездействия',
+  board_offline: 'Потеряна связь со стендом',
+  board_disabled: 'Плата отключена администратором',
+  board_deleted: 'Плата удалена администратором',
+  admin: 'Завершён администратором',
 };
 
 export type BoardState = 'disabled' | 'unconfigured' | 'offline' | 'busy' | 'free';
@@ -24,14 +24,12 @@ export function boardState(b: AdminBoard): BoardState {
 }
 
 export const BOARD_STATE_LABEL: Record<BoardState, string> = {
-  disabled: 'Отключена',
+  disabled: 'Отключён',
   unconfigured: 'Нет в hosts.json',
-  offline: 'Нет связи',
-  busy: 'Занята',
-  free: 'Свободна',
+  offline: 'Недоступен',
+  busy: 'Используется',
+  free: 'Доступен',
 };
-
-export const LOGIN_EVENT_LABEL = { login: 'Вход', failed: 'Неудачная попытка', logout: 'Выход' } as const;
 
 export type Period = 'today' | 'week' | 'month' | 'all';
 

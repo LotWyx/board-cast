@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.db import connect
 from app.deps import CurrentUser, get_current_user
+from app.emails import to_login
 from app.ratelimit import FailureLimiter
 from app.security import hash_password, new_session_token, verify_password
 
@@ -21,13 +22,16 @@ SESSION_TTL_MINUTES = int(os.environ.get("SESSION_TTL_MINUTES", "720"))
 login_limiter = FailureLimiter(max_failures=5, window_seconds=300)
 ip_limiter = FailureLimiter(max_failures=30, window_seconds=300)
 
+WRONG_CREDENTIALS = "Неверный адрес электронной почты или пароль."
+
 # Хеш для несуществующего пользователя: чтобы ответ «нет такого логина»
 # занимал столько же времени, сколько «неверный пароль»
 _DUMMY_HASH = hash_password("dummy-password-for-timing-only")
 
 
 class LoginRequest(BaseModel):
-    login: str = Field(min_length=1, max_length=64)
+    # почта @tpu.ru целиком или только часть до @
+    login: str = Field(min_length=1, max_length=80)
     # Верхний предел защищает от запросов с огромным паролем: Argon2 на них тратит ресурсы
     password: str = Field(min_length=1, max_length=128)
 
@@ -76,7 +80,12 @@ def _log_failure(login: str, user_id: int | None, request: Request) -> None:
 # поэтому блокирующий psycopg и тяжёлое хеширование не вешают весь сервер.
 @router.post("/login", response_model=LoginResponse)
 def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginResponse:
-    login = data.login.lower()
+    # почта не @tpu.ru или с ошибкой — такого пользователя быть не может: отвечаем как на
+    # неверный пароль (без отдельного сообщения), в журнал и счётчик неудач — то, что ввели
+    try:
+        login, valid = to_login(data.login), True
+    except ValueError:
+        login, valid = data.login.strip().lower()[:64], False
     ip = request.client.host if request.client else "unknown"
     pair_key = f"{ip}|{login}"
 
@@ -86,7 +95,7 @@ def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginRe
     if wait:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
-            "Слишком много неудачных попыток входа, попробуйте позже",
+            "Слишком много неудачных попыток входа. Попробуйте позже.",
             headers={"Retry-After": str(wait)},
         )
 
@@ -96,10 +105,10 @@ def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginRe
             row = conn.execute(
                 "SELECT user_id, password_hash, is_active FROM users WHERE login = %s",
                 (login,),
-            ).fetchone()
+            ).fetchone() if valid else None
     except psycopg.Error:
         log.exception("Ошибка БД при входе")
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База данных недоступна")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Сервер недоступен. Попробуйте позже.")
 
     # 3. Проверяем пароль. Хеш считается и для несуществующего логина.
     user_id = None
@@ -115,12 +124,12 @@ def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginRe
         ip_limiter.register_failure(ip)
         _log_failure(login, user_id, request)
         # Одинаковый ответ для «нет логина» и «неверный пароль»: нельзя узнать, какие логины есть
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, WRONG_CREDENTIALS)
 
     if not is_active:
         _log_failure(login, user_id, request)
-        # Дошли сюда только с верным паролем, поэтому честное сообщение ничего не раскрывает
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Учётная запись отключена")
+        # отдельного сообщения нет: для пользователя — как неверный пароль
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, WRONG_CREDENTIALS)
 
     # 4. Выдаём токен. В БД попадает только его хеш.
     token, token_hash = new_session_token()

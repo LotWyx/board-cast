@@ -1,5 +1,8 @@
 """Заглушка psycopg-соединения для тестов маршрутов (платы, прошивка, админ-панель)."""
+import json
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 BEARER = {"Authorization": "Bearer sometoken"}
@@ -59,3 +62,24 @@ class FakeConn:
 def use_db(monkeypatch, conn, *modules):
     for module in modules:
         monkeypatch.setattr(module, "connect", lambda: conn)
+
+
+# временные hosts.json тестов — в одной папке, она удаляется по окончании
+_HOSTS_DIR = tempfile.TemporaryDirectory(prefix="boardcast-test-hosts-")
+
+
+def use_hosts(monkeypatch, boards: dict[str, dict]) -> Path:
+    """Настоящий hosts.json во временной папке: код → {url, token, enabled}. Возвращает путь —
+    по нему тест проверяет, что записал сайт."""
+    from app import hosts
+
+    path = Path(tempfile.mkdtemp(dir=_HOSTS_DIR.name)) / "hosts.json"
+    path.write_text(json.dumps(boards), encoding="utf-8")
+    monkeypatch.setattr(hosts, "HOSTS_FILE", path)
+    hosts._cache.update(key=None, value=None)
+    return path
+
+
+def hosts_on_disk(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+

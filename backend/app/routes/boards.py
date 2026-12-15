@@ -132,7 +132,7 @@ def connect_board(
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Плата не найдена")
             board_code, available = board
             if not available or configured_boards().get(board_code, {}).get("is_enabled") is not True:
-                raise HTTPException(status.HTTP_409_CONFLICT, "Плата сейчас недоступна")
+                raise HTTPException(status.HTTP_409_CONFLICT, "Плата временно недоступна.")
 
             # Уже подключён к этой плате (двойной клик, обновление страницы) — отдаём ту же сессию
             existing = conn.execute(

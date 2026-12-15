@@ -29,7 +29,7 @@ export function BoardsProvider({ children }: { children: ReactNode }) {
       setFetchedAt(started);
       setError(null);
     } catch {
-      setError('Не удалось загрузить список плат');
+      setError('Не удалось загрузить список стендов');
     } finally {
       setLoading(false);
     }
@@ -41,7 +41,7 @@ export function BoardsProvider({ children }: { children: ReactNode }) {
     api
       .getBoards()
       .then((list) => alive && (setBoards(list), setFetchedAt(started), setError(null)))
-      .catch(() => alive && setError('Не удалось загрузить список плат'))
+      .catch(() => alive && setError('Не удалось загрузить список стендов'))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;

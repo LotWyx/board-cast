@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>Прошивка ПЛИС</title>
 <h2>Прошивка ПЛИС</h2>
+<p id="pair"></p>
 <button onclick="check()">Проверить программатор</button>
 <hr>
 <input type="file" id="f" accept=".sof">
@@ -41,6 +42,16 @@ async function updateBusy() {
   } catch (e) {}
 }
 
+async function updatePair() {
+  try {
+    const j = await (await fetch('/pair')).json();
+    pair.textContent = j.paired ? 'Стенд привязан к серверу'
+      : 'Код привязки: ' + j.code.slice(0, 3) + ' ' + j.code.slice(3) + ' — введите его на сайте: Стенды → ⋯ → Добавить стенд';
+  } catch (e) {}
+}
+
+setInterval(updatePair, 3000);
+updatePair();
 setInterval(updateBusy, 1000);
 updateBusy();
 </script>

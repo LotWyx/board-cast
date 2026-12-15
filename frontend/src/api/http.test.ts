@@ -56,6 +56,10 @@ describe('toTiming', () => {
     });
   });
 
+  it('передаёт полную длительность сеанса', () => {
+    expect(toTiming({ seconds_to_end: 60, seconds_left: 60, seconds_to_idle_warning: null, session_seconds: 300 }, 0).totalSeconds).toBe(300);
+  });
+
   it('без окна неактивности, если раньше кончится время сеанса', () => {
     expect(toTiming({ seconds_to_end: 300, seconds_left: 300, seconds_to_idle_warning: null }, 0).idleWarningAt).toBeNull();
   });

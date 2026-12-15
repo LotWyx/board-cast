@@ -1,12 +1,19 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Bell, BellRing, Clock, Loader2 } from 'lucide-react';
+import { ArrowRight, Bell, BellRing, Loader2 } from 'lucide-react';
 import { api, type Board, type BoardStatus } from '../../api';
 import { StatusBadge } from '../ui/StatusBadge';
-import { BoardIllustration } from '../ui/BoardIllustration';
+import { ChipIllustration } from '../ui/ChipIllustration';
+import { BoardAdminPanel } from './BoardAdminPanel';
+import { useSession } from '../../session/SessionProvider';
 import { Card } from '../ui/Card';
 import { useToast } from '../ui/Toast';
 import { cn } from '../../lib/cn';
+
+/** Серая строка состояния внизу карточки: занята, нет связи, отключена */
+// шрифт как у кнопки «Начать работу»: полужирный, 16/17 px
+const statusRow =
+  'flex min-h-12 items-center rounded-full bg-surface px-5 text-base font-semibold text-muted sm:min-h-14 sm:pl-6 sm:text-[17px]';
 
 interface BoardCardProps {
   board: Board;
@@ -19,15 +26,21 @@ interface BoardCardProps {
 }
 
 /**
- * «Медиа»-зона, три легко различимых вида:
- * свободна — зелёное свечение; занята — нейтральный тёмный; недоступна — светло-серая, «выключенная».
+ * «Медиа»-зона в стиле плашки сеанса в шапке: тёмный фон, из левого верхнего угла — градиент цвета
+ * состояния (зелёный / оранжевый / серый), за процессором — мягкое свечение. Классы целиком — иначе Tailwind их не увидит.
  */
-const mediaBg: Record<BoardStatus | 'mine', string> = {
-  free: 'bg-[radial-gradient(90%_70%_at_50%_115%,#2a8a40_0%,var(--color-forest)_45%,var(--color-night)_100%)]',
-  mine: 'bg-[radial-gradient(90%_70%_at_50%_115%,#2a8a40_0%,var(--color-forest)_45%,var(--color-night)_100%)]',
-  busy: 'bg-[radial-gradient(90%_80%_at_50%_120%,#3b3e3b_0%,#1c1f1c_55%,var(--color-night)_100%)]',
-  offline: 'bg-surface-strong',
-  disabled: 'bg-surface-strong',
+const mediaBg: Record<'free' | 'busy' | 'off', string> = {
+  free: 'bg-[image:radial-gradient(30%_44%_at_50%_58%,rgb(61_212_102/0.2)_0%,transparent_100%),radial-gradient(120%_160%_at_0%_0%,#245c33_0%,#173521_35%,#0e120e_100%)]',
+  busy: 'bg-[image:radial-gradient(30%_44%_at_50%_58%,rgb(240_144_46/0.2)_0%,transparent_100%),radial-gradient(120%_160%_at_0%_0%,#6e4312_0%,#36240f_35%,#0e120e_100%)]',
+  off: 'bg-[image:radial-gradient(120%_160%_at_0%_0%,#3a3e3a_0%,#222522_35%,#0e120e_100%)]',
+};
+
+const chipOf: Record<BoardStatus | 'mine', 'free' | 'busy' | 'off'> = {
+  free: 'free',
+  mine: 'free',
+  busy: 'busy',
+  offline: 'off',
+  disabled: 'off',
 };
 
 const ctaBase =
@@ -39,36 +52,42 @@ const ctaIcon =
 
 export function BoardCard({ board, mine, switching, starting, onStart }: BoardCardProps) {
   const visual = mine ? 'mine' : board.status;
-  // недоступные платы — серым
-  const grey = !mine && (board.status === 'offline' || board.status === 'disabled');
-  const dark = !grey;
+  const isAdmin = useSession().user?.role === 'admin';
+  // открытое меню должно быть поверх соседних карточек
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Телефон: горизонтальная карточка (миниатюра слева, ~110 px высотой) — 20 плат не растягиваются на 8 000 px.
   // С sm: вертикальная, как в макете, но с более низкой медиа-зоной.
   return (
     <Card
       as="article"
+      data-tour={visual === 'free' ? 'card' : undefined}
       padding="none"
       className={cn(
-        'group flex gap-3 p-2 transition-all duration-200 max-sm:items-center sm:flex-col sm:gap-0',
-        grey
-          ? 'bg-white/60 shadow-none'
-          : 'hover:-translate-y-0.5 hover:shadow-[0_20px_40px_-16px_rgb(20_20_20/0.24)]',
+        'group relative flex gap-3 p-2 transition-all duration-300 max-sm:items-center sm:flex-col sm:gap-0',
+        menuOpen && 'z-30',
+        'hover:-translate-y-0.5 hover:shadow-[0_20px_40px_-16px_rgb(20_20_20/0.24)]',
       )}
     >
       <div
         className={cn(
-          'relative flex shrink-0 items-center justify-center overflow-hidden max-sm:size-[88px] max-sm:rounded-[18px] sm:aspect-[16/7] sm:rounded-[22px]',
-          mediaBg[visual],
+          'relative flex shrink-0 items-center justify-center overflow-hidden max-sm:size-[88px] max-sm:rounded-[18px] sm:aspect-[16/9] sm:rounded-[22px]',
+          mediaBg[chipOf[visual]],
         )}
       >
         {board.snapshotUrl ? (
-          <img src={board.snapshotUrl} alt={`Последний кадр с камеры: ${board.name}`} className="absolute inset-0 size-full object-cover" />
+          <img
+            src={board.snapshotUrl}
+            alt={`Последний кадр с камеры: ${board.name}`}
+            className="absolute inset-0 size-full object-cover"
+          />
         ) : (
-          <BoardIllustration
-            active={visual === 'free' || visual === 'mine'}
-            tone={dark ? 'dark' : 'light'}
-            className="w-[78%] max-w-[180px] transition-transform duration-200 group-hover:scale-[1.03] sm:mt-4 sm:w-[34%]"
+          <ChipIllustration
+            state={chipOf[visual]}
+            className={cn(
+              'h-[72%] transition-transform duration-200 group-hover:scale-[1.03] sm:mt-7 sm:h-[60%]',
+              chipOf[visual] === 'off' && 'opacity-70',
+            )}
           />
         )}
         <StatusBadge kind={visual} className="absolute left-3 top-3 max-sm:hidden" />
@@ -77,18 +96,17 @@ export function BoardCard({ board, mine, switching, starting, onStart }: BoardCa
       <div className="flex min-w-0 flex-1 flex-col gap-2 pr-1 sm:gap-4 sm:px-4 sm:pb-4 sm:pt-4">
         {/* модель ПЛИС у всех стендов одна — она указана в подзаголовке списка и на странице стенда */}
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <h2 className={cn('text-xl font-bold leading-7 tracking-[-0.02em] sm:text-[26px] sm:leading-8', grey && 'text-muted')}>
-            {board.name}
-          </h2>
+          <h2 className="text-xl font-bold leading-7 tracking-[-0.02em] sm:text-[26px] sm:leading-8">{board.name}</h2>
           <StatusBadge
             kind={visual}
             // на белой карточке белый значок теряется — даём ему серую подложку
-            className={cn('px-2.5 py-1 text-[13px] sm:hidden', (grey || visual === 'busy') && 'bg-surface')}
+            className="bg-surface px-2.5 py-1 text-[13px] sm:hidden"
           />
         </div>
 
         <CardAction board={board} mine={mine} switching={switching} starting={starting} onStart={onStart} />
       </div>
+      {isAdmin && <BoardAdminPanel board={board} onOpenChange={setMenuOpen} />}
     </Card>
   );
 }
@@ -98,52 +116,71 @@ function CardAction({ board, mine, switching, starting, onStart }: BoardCardProp
     return (
       <Link to={`/boards/${board.id}`} className={cn(ctaBase, 'bg-ink text-white hover:bg-ink-hover')}>
         Продолжить работу
-        <span className={cn(ctaIcon, 'bg-brand text-ink')}>
+        <span className={cn(ctaIcon, 'bg-[linear-gradient(135deg,#3dd466_0%,#28be46_55%,#1d9c38_100%)] text-ink')}>
           <ArrowRight className="size-5" />
         </span>
       </Link>
     );
   }
 
+  // свой сеанс на этой плате недавно закончился — повторно занять её можно не сразу
+  if (board.status === 'free' && board.cooldownUntil) {
+    return (
+      <div aria-disabled className={statusRow}>
+        <span className="truncate">
+          Доступен вам с <span className="tabular-nums">{board.cooldownUntil}</span>
+        </span>
+      </div>
+    );
+  }
+
   if (board.status === 'free') {
     return (
       <button
-          type="button"
-          onClick={() => onStart(board)}
-          disabled={starting}
-          className={cn(
-            ctaBase,
-            'cursor-pointer bg-brand-gradient text-ink shadow-brand hover:brightness-105 hover:shadow-brand-hover active:brightness-95',
-            'disabled:pointer-events-none disabled:bg-surface disabled:bg-none disabled:text-muted disabled:shadow-none',
-          )}
-        >
-          <span className="truncate">{starting ? 'Подключаемся…' : switching ? 'Перейти сюда' : 'Начать работу'}</span>
-          <span className={cn(ctaIcon, 'bg-ink text-white')}>
-            {starting ? <Loader2 className="size-5 animate-spin" /> : <ArrowRight className="size-5" />}
-          </span>
-        </button>
+        type="button"
+        data-tour="start"
+        onClick={() => onStart(board)}
+        disabled={starting}
+        className={cn(
+          ctaBase,
+          'cursor-pointer bg-[linear-gradient(100deg,#3dd466_0%,#28be46_55%,#1d9c38_100%)] text-ink hover:brightness-105 active:brightness-95',
+          'disabled:pointer-events-none disabled:bg-surface disabled:bg-none disabled:text-muted disabled:shadow-none',
+        )}
+      >
+        <span className="truncate">{starting ? 'Подключение…' : switching ? 'Перейти на стенд' : 'Начать работу'}</span>
+        <span className={cn(ctaIcon, 'bg-ink text-white')}>
+          {starting ? <Loader2 className="size-5 animate-spin" /> : <ArrowRight className="size-5" />}
+        </span>
+      </button>
     );
   }
 
   if (board.status === 'busy' && board.mine) {
     return (
-      <div aria-disabled className="flex min-h-12 items-center justify-center rounded-full bg-surface px-5 text-center text-[15px] text-muted sm:min-h-14">
-        Вы работаете с ней с другого устройства
+      <div aria-disabled className={cn(statusRow, 'justify-center text-center')}>
+        Сеанс открыт на другом устройстве
       </div>
     );
   }
 
-  if (board.status === 'busy') return <BusyAction board={board} />;
-
+  // занят, нет связи, отключён — серая строка с причиной и колокольчиком «сообщить, когда станет доступен»
   return (
-    <div aria-disabled className="flex min-h-12 items-center justify-center rounded-full border border-dashed border-ink/15 px-5 text-base text-muted sm:min-h-14">
-      {board.status === 'disabled' ? 'Отключена администратором' : 'Нет связи со стендом'}
-    </div>
+    <NotifyRow board={board}>
+      {board.status === 'busy' ? (
+        <>
+          Освободится в <span className="tabular-nums">{board.freeAt ?? '—'}</span>
+        </>
+      ) : board.status === 'disabled' ? (
+        'Отключён администратором'
+      ) : (
+        'Нет связи со стендом'
+      )}
+    </NotifyRow>
   );
 }
 
-/** Занятая плата: время освобождения + подписка на уведомление */
-function BusyAction({ board }: { board: Board }) {
+/** Недоступный стенд: причина + подписка на уведомление, когда стенд станет доступен */
+function NotifyRow({ board, children }: { board: Board; children: ReactNode }) {
   const toast = useToast();
   const [state, setState] = useState<'idle' | 'pending' | 'subscribed'>('idle');
 
@@ -152,33 +189,35 @@ function BusyAction({ board }: { board: Board }) {
     try {
       await api.notifyWhenFree(board.id);
       setState('subscribed');
-      toast({ tone: 'success', title: `Сообщим, когда ${board.name.toLowerCase()} освободится` });
+      toast({
+        tone: 'success',
+        title: 'Уведомление включено',
+        description: `Вы получите уведомление, когда ${board.name.toLowerCase()} станет доступен.`,
+      });
     } catch {
       setState('idle');
-      toast({ tone: 'error', title: 'Не удалось подписаться, попробуйте ещё раз' });
+      toast({ tone: 'error', title: 'Не удалось оформить подписку. Повторите попытку.' });
     }
   };
 
   return (
-    <div className="flex min-h-12 items-center justify-between gap-2 rounded-full bg-surface py-0.5 pl-4 pr-0.5 text-ink sm:min-h-14 sm:py-1.5 sm:pl-5 sm:pr-1.5">
-      <span className="flex min-w-0 items-center gap-2 text-[15px]">
-        <Clock className="size-[18px] shrink-0 text-busy-dot" aria-hidden />
-        <span className="truncate">
-          Освободится в <span className="font-mono font-medium">{board.freeAt ?? '—'}</span>
-        </span>
+    <div className="flex min-h-12 items-center justify-between gap-2 rounded-full bg-surface py-0.5 pl-5 pr-0.5 font-semibold text-muted sm:min-h-14 sm:py-1.5 sm:pl-6 sm:pr-1.5">
+      <span className="flex min-w-0 items-center text-base sm:text-[17px]">
+        <span className="truncate whitespace-nowrap tracking-[-0.01em]">{children}</span>
       </span>
       <button
         type="button"
         onClick={subscribe}
         disabled={state !== 'idle'}
         aria-pressed={state === 'subscribed'}
-        aria-label={state === 'subscribed' ? 'Сообщим, когда освободится' : 'Уведомить, когда освободится'}
-        title={state === 'subscribed' ? 'Сообщим, когда освободится' : 'Уведомить, когда освободится'}
+        data-tour="notify"
+        aria-label={state === 'subscribed' ? 'Уведомление включено' : 'Уведомить, когда стенд станет доступен'}
+        title={state === 'subscribed' ? 'Уведомление включено' : 'Уведомить, когда стенд станет доступен'}
         className={cn(
           'focus-ring inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full transition-all duration-200 active:scale-95',
-          state === 'subscribed'
-            ? 'cursor-default bg-brand-soft text-brand-text'
-            : 'bg-white text-ink shadow-[0_2px_8px_rgb(20_20_20/0.08)] hover:bg-white/70',
+          // подписка видна только по значку (колокольчик со звуковыми волнами), без смены цвета
+          'bg-white text-ink shadow-[0_2px_8px_rgb(20_20_20/0.08)]',
+          state === 'subscribed' ? 'cursor-default' : 'hover:bg-white/70',
         )}
       >
         {state === 'pending' ? (

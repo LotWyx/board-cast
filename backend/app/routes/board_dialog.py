@@ -8,10 +8,20 @@
   Через BOARD_IDLE_MINUTES (30) без прошивок сайт показывает окно «Вы были долго неактивны…».
   Если за BOARD_IDLE_GRACE_MINUTES (5) не подтвердить, сеанс истекает (в журнале — idle).
 
+Повторное подключение: после завершения сеанса по действию или бездействию пользователя
+(released, switched, expired, idle) снова занять ту же плату он может только через
+BOARD_RECONNECT_COOLDOWN_MINUTES (20). Другие платы доступны сразу. Если сеанс оборвался
+не по его вине (связь, администратор), ограничения нет. На администраторов не действует.
+
 Одна плата — один человек, один человек — одна плата (ограничения board_sessions_unique
 и board_sessions_unique_user из 0001). Повторное подключение к своей же плате (например,
 с другого устройства) отклоняется. Подключение к другой плате завершает текущий сеанс
 (в журнале — switched) и начинает новый.
+
+Камера стенда снимает, только пока к плате кто-то подключён: при подключении агенту
+уходит /camera/start, при любом завершении сеанса — /camera/stop (после commit).
+check_boards сверяет это с агентом и исправляет расхождения. Видео — MJPEG-поток
+/board/video с агента через сервер.
 
 Порядок в POST /board/jobs важен: сначала проверки (get_target), потом приём файла.
 Файл намеренно не объявлен как параметр File(...): иначе FastAPI разбирает всё тело
@@ -22,36 +32,50 @@ import asyncio
 import json
 import logging
 import os
+import queue
+import threading
+import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from functools import lru_cache
-from pathlib import Path
 from typing import Annotated
 
 import httpx
 import psycopg
-from fastapi import APIRouter, Depends, Header, HTTPException, Path as PathParam, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 
 from app.celery_app import celery_app
 from app.db import connect
 from app.deps import CurrentUser, get_current_user
+from app.hosts import (  # noqa: F401
+    HOSTS_FILE,
+    READ_ERRORS,
+    agent_address,
+    host_conflicts,
+    host_errors,
+    load_hosts,
+)
+from app.hosts import read as read_hosts
 from app.storage import delete_firmware, save_firmware
 
 router = APIRouter(prefix="/board", tags=["board"])
 log = logging.getLogger(__name__)
 
-HOSTS_FILE = Path(os.environ.get("HOSTS_FILE", "hosts.json"))
 SESSION_MINUTES = int(os.environ.get("BOARD_SESSION_MINUTES", "90"))
 IDLE_MINUTES = int(os.environ.get("BOARD_IDLE_MINUTES", "30"))
 IDLE_GRACE_MINUTES = int(os.environ.get("BOARD_IDLE_GRACE_MINUTES", "5"))
+RECONNECT_COOLDOWN_MINUTES = int(os.environ.get("BOARD_RECONNECT_COOLDOWN_MINUTES", "20"))
 BOARD_HEALTH_FAILURE_LIMIT = int(os.environ.get("BOARD_HEALTH_FAILURE_LIMIT", "3"))
 BOARD_HEALTH_TIMEOUT = 5.0
 ABORT_TIMEOUT = float(os.environ.get("ABORT_TIMEOUT", "10"))   # abort должен отвечать быстро
-CAMERA_TIMEOUT = 5.0
+CAMERA_TIMEOUT = 10.0                 # /snapshot ждёт первый кадр, если камера только включилась
+CAMERA_COMMAND_TIMEOUT = 3.0
+VIDEO_SESSION_CHECK_SECONDS = 5.0     # как часто поток видео перепроверяет, что сеанс жив
 MAX_FILE_SIZE = 50 * 1024 * 1024
 MULTIPART_OVERHEAD = 64 * 1024
 MAX_DB_INT = 2_147_483_647
@@ -62,6 +86,9 @@ ACTIVE_STATUSES = (QUEUED, PROCESSING)
 
 END_REASONS = ("released", "switched", "expired", "idle", "board_offline", "board_disabled",
                "board_deleted", "admin")
+# После каких завершений нельзя сразу занять ту же плату снова (см. RECONNECT_COOLDOWN_MINUTES)
+COOLDOWN_REASONS = ("released", "switched", "expired", "idle")
+
 # Что сказать пользователю, чей сеанс завершился не по его кнопке
 END_MESSAGES = {
     "released": "Вы отключились от платы",
@@ -78,37 +105,106 @@ BoardCode = Annotated[str, PathParam(min_length=1, max_length=64)]
 SessionIdHeader = Annotated[int | None, Header(alias="B-Session-Id", ge=1, le=MAX_DB_INT)]
 
 
+# Команды камере, накопленные в транзакции db(): уходят агентам только после commit
+_camera_pending: ContextVar[list | None] = ContextVar("camera_pending", default=None)
+
+
 @contextmanager
 def db():
+    pending: list[tuple[str, str]] = []
+    token = _camera_pending.set(pending)
     try:
         with connect() as conn:
             yield conn
     except psycopg.Error:
         log.exception("Ошибка БД")
         raise HTTPException(503, "База данных недоступна")
+    finally:
+        _camera_pending.reset(token)
+    send_camera_commands(pending)
 
 
-# ---------- hosts.json ----------
+# ---------- Включение и выключение камеры ----------
 
-@lru_cache(maxsize=1)
-def load_hosts() -> dict[str, dict]:
-    """Адреса и токены агентов. Читается один раз. Формат: список объектов
-    {"board_code", "board_url", "board_token"}. Файл с токенами не должен попадать в git.
+_camera_queue: queue.Queue = queue.Queue()
+_camera_sender: threading.Thread | None = None
+_camera_sender_lock = threading.Lock()
 
-    Включена ли плата, решает администратор (boards.is_enabled), а не этот файл.
-    """
-    items = json.loads(HOSTS_FILE.read_text(encoding="utf-8"))
-    return {item["board_code"]: item for item in items}
 
+def camera_command(board_code: str, action: str) -> None:
+    """Включить (start) или выключить (stop) камеру стенда. Внутри db() — после commit."""
+    assert action in ("start", "stop"), action
+    pending = _camera_pending.get()
+    if pending is not None:
+        pending.append((board_code, action))
+    else:
+        send_camera_commands([(board_code, action)])
+
+
+def send_camera_commands(commands: list[tuple[str, str]]) -> None:
+    """В фоне и по порядку: ответа агента запрос пользователя не ждёт, а «stop» старого
+    сеанса не обгонит «start» нового на той же плате."""
+    global _camera_sender
+    if not commands:
+        return
+    for command in commands:
+        _camera_queue.put(command)
+    with _camera_sender_lock:
+        if _camera_sender is None or not _camera_sender.is_alive():
+            _camera_sender = threading.Thread(target=_send_camera_loop, daemon=True)
+            _camera_sender.start()
+
+
+def _send_camera_loop() -> None:
+    with httpx.Client(timeout=httpx.Timeout(CAMERA_COMMAND_TIMEOUT)) as client:
+        while True:
+            board_code, action = _camera_queue.get()
+            try:
+                host = load_hosts().get(board_code)
+            except (OSError, ValueError, KeyError, TypeError):
+                host = None
+            if host is None:
+                continue
+            try:
+                client.post(f"{host['board_url'].rstrip('/')}/camera/{action}",
+                            headers={"Authorization": f"Bearer {host['board_token']}"}).raise_for_status()
+            except httpx.HTTPError as e:
+                # не страшно: check_boards сверит состояние камеры при следующем опросе
+                log.warning("Камера %s: /camera/%s не прошёл: %s", board_code, action, e)
+
+
+# ---------- hosts.json (app/hosts.py) ----------
 
 def configured_hosts() -> dict[str, dict]:
+    """Платы из hosts.json, которые можно использовать; 503, если файл испорчен."""
     try:
         return load_hosts()
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, KeyError, TypeError):
+    except READ_ERRORS:
         log.exception("Ошибка чтения %s", HOSTS_FILE)
         raise HTTPException(503, "Конфигурация плат недоступна")
+
+
+def all_hosts() -> dict[str, dict]:
+    """Все платы из hosts.json, и с ошибками (их видно администратору); 503, если файл испорчен."""
+    try:
+        return read_hosts().boards
+    except FileNotFoundError:
+        return {}
+    except READ_ERRORS:
+        log.exception("Ошибка чтения %s", HOSTS_FILE)
+        raise HTTPException(503, "Конфигурация плат недоступна")
+
+
+def ensure_boards(conn, codes) -> None:
+    """Строки boards для плат из hosts.json: в базе от платы хранится только код."""
+    codes = list(codes)
+    if codes:
+        conn.execute(
+            "INSERT INTO boards (board_code) SELECT unnest(%s::text[]) ON CONFLICT (board_code) DO NOTHING",
+            (codes,),
+        )
 
 
 # ---------- Сеанс подключения ----------
@@ -125,7 +221,13 @@ def delete_board_session(conn, session_id: int, reason: str | None = None, actor
             "SELECT set_config('boardcast.end_reason', %s, true), set_config('boardcast.actor', %s, true)",
             (reason, "" if actor_id is None else str(actor_id)),
         )
-    conn.execute("DELETE FROM board_sessions WHERE board_session_id = %s", (session_id,))
+    row = conn.execute(
+        "DELETE FROM board_sessions WHERE board_session_id = %s "
+        "RETURNING (SELECT board_code FROM boards b WHERE b.board_id = board_sessions.board_id)",
+        (session_id,),
+    ).fetchone()
+    if row is not None and row[0]:
+        camera_command(row[0], "stop")
     if reason is not None:
         conn.execute(
             "SELECT set_config('boardcast.end_reason', '', true), set_config('boardcast.actor', '', true)"
@@ -163,29 +265,70 @@ def _timing(row) -> dict:
         "seconds_to_end": max(0, to_end),
         "seconds_left": max(0, to_expiry),
         "seconds_to_idle_warning": max(0, to_warning) if idle_warning else None,
+        # полная длительность сеанса: страница красит таймер по доле оставшегося времени
+        "session_seconds": SESSION_MINUTES * 60,
     }
+
+
+def cooldowns(conn, user_id: int, board_id: int | None = None) -> dict[int, int]:
+    """Через сколько секунд пользователь снова сможет занять плату: {board_id: секунды}.
+
+    Учитывает и сеансы, которые уже истекли, но ещё не убраны фоновой задачей: для них
+    концом считается expires_at (так же журнал запишет ended_at).
+    """
+    if RECONNECT_COOLDOWN_MINUTES <= 0:
+        return {}
+    rows = conn.execute(
+        "SELECT board_id, GREATEST(0, EXTRACT(EPOCH FROM max(ended) "
+        "  + make_interval(mins => %(minutes)s::int) - now()))::int "
+        "FROM ("
+        "  SELECT board_id, ended_at AS ended FROM board_session_log "
+        "  WHERE user_id = %(user)s AND end_reason = ANY(%(reasons)s) "
+        "    AND ended_at > now() - make_interval(mins => %(minutes)s::int) "
+        "  UNION ALL "
+        "  SELECT board_id, expires_at FROM board_sessions "
+        "  WHERE user_id = %(user)s AND expires_at <= now() "
+        "    AND expires_at > now() - make_interval(mins => %(minutes)s::int)"
+        ") recent "
+        "WHERE board_id IS NOT NULL AND (%(board)s::int IS NULL OR board_id = %(board)s::int) "
+        "GROUP BY board_id",
+        {"user": user_id, "minutes": RECONNECT_COOLDOWN_MINUTES, "reasons": list(COOLDOWN_REASONS),
+         "board": board_id},
+    ).fetchall()
+    return {board: seconds for board, seconds in rows if seconds > 0}
+
+
+def cooldown_message(seconds: int) -> str:
+    minutes = max(1, -(-seconds // 60))  # округление вверх: «через 1 мин», а не «через 0»
+    return (f"Повторное подключение к плате возможно через {RECONNECT_COOLDOWN_MINUTES} минут "
+            f"после завершения сеанса. Осталось: {minutes} мин.")
 
 
 @router.get("/boards")
 def list_boards(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
-    """Платы для страницы выбора. Студент видит включённые, администратор — все.
+    """Платы для страницы выбора — все из hosts.json. Студент видит включённые, администратор — все.
 
     status: free — можно подключиться; busy — занята другим; mine — занята мной;
     unavailable — агент не отвечает или плата не описана в hosts.json (серая);
     disabled — отключена администратором (видит только администратор).
     """
+    hosts = configured_hosts()
+    listed = {code: e["is_enabled"] for code, e in all_hosts().items()}
+    shown = [code for code, enabled in listed.items() if enabled or user.is_admin]
     with db() as conn:
+        ensure_boards(conn, shown)
         rows = conn.execute(
-            "SELECT b.board_id, b.board_code, b.is_enabled, b.is_available, s.user_id, "
+            "SELECT b.board_id, b.board_code, b.is_available, s.user_id, "
             "GREATEST(0, EXTRACT(EPOCH FROM s.expires_at - now()))::int "
             "FROM boards b "
             "LEFT JOIN board_sessions s ON s.board_id = b.board_id AND s.expires_at > now() "
-            "WHERE b.is_enabled OR %s ORDER BY b.board_code",
-            (user.is_admin,),
+            "WHERE b.board_code = ANY(%s) ORDER BY b.board_code",
+            (shown,),
         ).fetchall()
-    hosts = configured_hosts()
+        waits = {} if user.is_admin else cooldowns(conn, user.user_id)
     result = []
-    for board_id, code, enabled, available, holder, seconds_left in rows:
+    for board_id, code, available, holder, seconds_left in rows:
+        enabled = listed.get(code, False)
         if not enabled:
             state = "disabled"
         elif not available or code not in hosts:
@@ -202,6 +345,8 @@ def list_boards(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
             "status": state,
             # чей сеанс — наружу не отдаём; только сколько до освобождения
             "seconds_left": seconds_left if state in ("busy", "mine") else None,
+            # через сколько секунд мне можно снова занять эту плату (после своего сеанса)
+            "cooldown_seconds": waits.get(board_id),
         })
     return result
 
@@ -244,17 +389,19 @@ def open_board_session(board_code: BoardCode, user: CurrentUser = Depends(get_cu
     """
     with db() as conn:
         # Блокировка строки платы: подключения к одной плате идут строго по очереди
-        board = conn.execute(
-            "SELECT board_id, is_enabled, is_available FROM boards WHERE board_code = %s FOR UPDATE",
+        entry = all_hosts().get(board_code)
+        enabled = bool(entry and entry["is_enabled"])
+        if entry is None or (not enabled and not user.is_admin):
+            raise HTTPException(404, "Плата не найдена")
+        ensure_boards(conn, [board_code])
+        board_id, available = conn.execute(
+            "SELECT board_id, is_available FROM boards WHERE board_code = %s FOR UPDATE",
             (board_code,),
         ).fetchone()
-        if board is None or (not board[1] and not user.is_admin):
-            raise HTTPException(404, "Плата не найдена")
-        board_id, enabled, available = board
         if not enabled:
             raise HTTPException(409, "Плата отключена администратором")
         if not available or board_code not in configured_hosts():
-            raise HTTPException(503, "Плата сейчас недоступна")
+            raise HTTPException(503, "Плата временно недоступна.")
 
         expired = conn.execute(
             "SELECT board_session_id FROM board_sessions "
@@ -275,6 +422,11 @@ def open_board_session(board_code: BoardCode, user: CurrentUser = Depends(get_cu
                          "Продолжите работу там или завершите тот сеанс",
                 )
             raise HTTPException(409, "Плата уже занята")
+
+        if not user.is_admin:
+            wait = cooldowns(conn, user.user_id, board_id).get(board_id)
+            if wait:
+                raise HTTPException(409, cooldown_message(wait))
 
         switched_from = None
         mine = conn.execute(
@@ -300,7 +452,8 @@ def open_board_session(board_code: BoardCode, user: CurrentUser = Depends(get_cu
         ).fetchone()
         if row is None:
             # одновременно с этим запросом тот же пользователь занял другую плату
-            raise HTTPException(409, "Вы уже подключаетесь к другой плате. Обновите страницу")
+            raise HTTPException(409, "Выполняется подключение к другой плате. Обновите страницу.")
+        camera_command(board_code, "start")
     return {
         "board_session_id": row[0],
         "board_id": board_id,
@@ -357,19 +510,19 @@ def get_target(session_id: SessionIdHeader = None, user: CurrentUser = Depends(g
         raise HTTPException(401, "Нет id сеанса подключения")
     with db() as conn:
         row = conn.execute(
-            "SELECT b.board_id, b.board_code, b.is_enabled, b.is_available FROM board_sessions s "
+            "SELECT b.board_id, b.board_code, b.is_available FROM board_sessions s "
             "JOIN boards b ON b.board_id = s.board_id "
             "WHERE s.board_session_id = %s AND s.user_id = %s AND s.expires_at > now()",
             (session_id, user.user_id),
         ).fetchone()
     if row is None:
         raise HTTPException(401, "Сеанс подключения недействителен или истёк")
-    board_id, board_code, enabled, available = row
+    board_id, board_code, available = row
     host = configured_hosts().get(board_code)
-    if host is None or not enabled:
+    if host is None or not host["is_enabled"]:
         raise HTTPException(404, "Плата не найдена")
     if not available:
-        raise HTTPException(503, "Плата сейчас недоступна")
+        raise HTTPException(503, "Плата временно недоступна.")
     return {
         "board_id": board_id,
         "board_session_id": session_id,
@@ -410,7 +563,7 @@ def _create_job(user: CurrentUser, target: dict, filename: str, size: int, file_
             "SELECT status_id FROM jobs WHERE board_session_id = %s", (session_id,)
         ).fetchone()
         if current is not None and current[0] in ACTIVE_STATUSES:
-            raise HTTPException(409, "На этой плате уже идёт прошивка")
+            raise HTTPException(409, "На плате уже выполняется прошивка.")
         conn.execute(
             "INSERT INTO jobs (job_id, payload_json, error_message, status_id, board_session_id) "
             "VALUES (%s, %s, NULL, %s, %s) "
@@ -464,7 +617,7 @@ async def create_job(request: Request, user: CurrentUser = Depends(get_current_u
     """
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > MAX_FILE_SIZE + MULTIPART_OVERHEAD:
-        raise HTTPException(413, "Файл больше 50 МБ")
+        raise HTTPException(413, "Размер файла превышает 50 МБ.")
     try:
         form = await request.form(max_files=1, max_fields=2)
     except Exception:
@@ -472,15 +625,15 @@ async def create_job(request: Request, user: CurrentUser = Depends(get_current_u
     try:
         file = form.get("file")
         if not isinstance(file, UploadFile):
-            raise HTTPException(400, "Нужен файл в поле file")
+            raise HTTPException(400, "Необходимо выбрать файл прошивки.")
         filename = os.path.basename(file.filename or "")
         if not filename.lower().endswith(".sof"):
-            raise HTTPException(400, "Неверный формат файла. Требуется .sof")
+            raise HTTPException(400, "Недопустимый формат файла. Требуется файл .sof.")
         content = await file.read(MAX_FILE_SIZE + 1)
         if not content:
-            raise HTTPException(400, "Пустой файл")
+            raise HTTPException(400, "Файл не содержит данных.")
         if len(content) > MAX_FILE_SIZE:
-            raise HTTPException(413, "Файл больше 50 МБ")
+            raise HTTPException(413, "Размер файла превышает 50 МБ.")
     finally:
         await form.close()   # удаляет временные файлы загрузки
 
@@ -505,7 +658,7 @@ async def create_job(request: Request, user: CurrentUser = Depends(get_current_u
         log.exception("Очередь прошивки недоступна")
         await run_in_threadpool(mark_job_failed, job_id, "Очередь прошивки недоступна")
         await run_in_threadpool(delete_firmware, file_name)
-        raise HTTPException(503, "Очередь прошивки недоступна, попробуйте позже")
+        raise HTTPException(503, "Очередь прошивки недоступна. Попробуйте позже.")
     return {"job_id": job_id}
 
 
@@ -556,7 +709,7 @@ async def abort_job(target: dict = Depends(get_target)):
     try:
         resp = await _agent_call("POST", target, "/abort", ABORT_TIMEOUT)
     except httpx.TimeoutException:
-        raise HTTPException(504, "Компьютер стенда не ответил вовремя")
+        raise HTTPException(504, "Компьютер стенда не ответил за отведённое время.")
     except httpx.RequestError:
         raise HTTPException(502, "Компьютер стенда недоступен")
     if resp.status_code in (401, 403):
@@ -569,16 +722,104 @@ async def abort_job(target: dict = Depends(get_target)):
     return JSONResponse(status_code=resp.status_code, content=content)
 
 
+def _camera_error(resp: httpx.Response) -> HTTPException:
+    """Ошибка агента для камеры → понятный ответ пользователю."""
+    if resp.status_code in (401, 403):
+        return HTTPException(502, "Компьютер стенда отклонил запрос сервера")
+    if resp.status_code == 404:
+        return HTTPException(404, "На стенде нет камеры")
+    try:
+        body = resp.json()
+        message = body.get("detail") or body.get("output")
+    except (ValueError, AttributeError):
+        message = None
+    return HTTPException(503, message if isinstance(message, str) and message else "Камера недоступна")
+
+
 @router.get("/camera.jpg")
 async def camera_frame(target: dict = Depends(get_target)):
     """Последний кадр с камеры стенда. 503 — камеры нет или она не отдаёт кадры."""
     try:
         resp = await _agent_call("GET", target, "/snapshot", CAMERA_TIMEOUT)
     except httpx.HTTPError:
-        raise HTTPException(503, "Камера недоступна")
+        raise HTTPException(503, "Камера недоступна: компьютер стенда не отвечает")
     if resp.status_code != 200 or not resp.headers.get("content-type", "").startswith("image/"):
-        raise HTTPException(503, "Камера недоступна")
+        raise _camera_error(resp)
     return Response(resp.content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def video_client() -> httpx.AsyncClient:
+    # без таймаута чтения: поток идёт, пока его смотрят
+    return httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0))
+
+
+def _session_alive(session_id: int) -> bool:
+    with db() as conn:
+        return conn.execute(
+            "SELECT 1 FROM board_sessions WHERE board_session_id = %s AND expires_at > now()", (session_id,)
+        ).fetchone() is not None
+
+
+@router.get("/video")
+async def board_video(fps: float = Query(30, gt=0, le=30),
+                      width: int | None = Query(None, ge=160, le=3840),
+                      quality: int | None = Query(None, ge=20, le=95),
+                      target: dict = Depends(get_target)):
+    """Видео с камеры стенда: MJPEG (multipart/x-mixed-replace) с агента через сервер.
+
+    fps, width (ширина кадра, высота — по пропорциям) и quality (JPEG) выбирает страница,
+    подстраиваясь под скорость сети; без них агент отдаёт кадры камеры как есть.
+
+    У каждого кадра заголовок X-Timestamp — время съёмки, по нему страница замечает
+    отставание. Ошибка камеры приходит последней частью (application/json {"error"}).
+    Поток обрывается, когда сеанс завершился (проверка раз в VIDEO_SESSION_CHECK_SECONDS).
+    """
+    session_id = target["board_session_id"]
+    return await relay_video(target["url"], target["token"], {"fps": fps, "width": width, "quality": quality},
+                             alive=lambda: run_in_threadpool(_session_alive, session_id))
+
+
+async def relay_video(url: str, token: str, params: dict, alive=None) -> StreamingResponse:
+    """MJPEG-поток агента как есть (студенту и администратору). alive — async-проверка раз
+    в VIDEO_SESSION_CHECK_SECONDS: вернула False — поток обрывается. Без неё поток идёт,
+    пока его смотрят."""
+    client = video_client()
+    try:
+        resp = await client.send(
+            client.build_request("GET", f"{url.rstrip('/')}/video",
+                                 params={k: v for k, v in params.items() if v is not None},
+                                 headers={"Authorization": f"Bearer {token}"}),
+            stream=True,
+        )
+    except httpx.RequestError:
+        await client.aclose()
+        raise HTTPException(502, "Компьютер стенда недоступен")
+    if resp.status_code != 200:
+        await resp.aread()
+        await resp.aclose()
+        await client.aclose()
+        raise _camera_error(resp)
+
+    async def relay():
+        next_check = time.monotonic() + VIDEO_SESSION_CHECK_SECONDS
+        try:
+            async for chunk in resp.aiter_raw():
+                yield chunk
+                if alive is not None and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + VIDEO_SESSION_CHECK_SECONDS
+                    if not await alive():
+                        return
+        except (httpx.HTTPError, HTTPException):
+            return
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        relay(),
+        media_type=resp.headers.get("content-type", "multipart/x-mixed-replace; boundary=frame"),
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------- Фоновые задачи (board-worker, board-beat) ----------
@@ -594,23 +835,32 @@ def expire_board_sessions():
             delete_board_session(conn, session_id)
 
 
-async def probe_board(client: httpx.AsyncClient, host: dict) -> tuple[str, bool]:
+async def probe_board(client: httpx.AsyncClient, host: dict, in_session: bool = False) -> tuple[str, bool]:
+    """GET /check агента. Заодно камера: включена, только если к плате подключены."""
     board_code = host["board_code"]
+    url = host["board_url"].rstrip("/")
+    headers = {"Authorization": f"Bearer {host['board_token']}"}
     try:
-        response = await client.get(
-            f"{host['board_url'].rstrip('/')}/check",
-            headers={"Authorization": f"Bearer {host['board_token']}"},
-        )
+        response = await client.get(f"{url}/check", headers=headers)
         response.raise_for_status()
         result = response.json()
-        return board_code, isinstance(result, dict) and result.get("ok") is True
     except (httpx.HTTPError, ValueError):
         return board_code, False
+    if not isinstance(result, dict):
+        return board_code, False
+    camera = result.get("camera_state")
+    if isinstance(camera, dict) and camera.get("enabled") and camera.get("session") != in_session:
+        try:
+            await client.post(f"{url}/camera/{'start' if in_session else 'stop'}", headers=headers)
+        except httpx.HTTPError:
+            pass   # повторим при следующем опросе
+    return board_code, result.get("ok") is True
 
 
-async def probe_boards(hosts: dict[str, dict]) -> list[tuple[str, bool]]:
+async def probe_boards(hosts: dict[str, dict], in_session: set[str] = frozenset()) -> list[tuple[str, bool]]:
     async with httpx.AsyncClient(timeout=BOARD_HEALTH_TIMEOUT) as client:
-        return await asyncio.gather(*(probe_board(client, host) for host in hosts.values()))
+        return await asyncio.gather(*(probe_board(client, host, code in in_session)
+                                      for code, host in hosts.items()))
 
 
 @celery_app.task(name="board_dialog.check_boards")
@@ -622,7 +872,12 @@ def check_boards():
     except FileNotFoundError:
         log.warning("Файл адресов плат отсутствует: %s", HOSTS_FILE)
         return
-    for board_code, available in asyncio.run(probe_boards(hosts)):
+    with connect() as conn:
+        in_session = {code for (code,) in conn.execute(
+            "SELECT b.board_code FROM board_sessions s JOIN boards b ON b.board_id = s.board_id "
+            "WHERE s.expires_at > now()"
+        ).fetchall()}
+    for board_code, available in asyncio.run(probe_boards(hosts, in_session)):
         with connect() as conn:
             row = conn.execute(
                 """UPDATE boards SET

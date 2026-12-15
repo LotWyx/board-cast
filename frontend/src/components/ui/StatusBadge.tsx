@@ -23,30 +23,26 @@ interface BadgeConfig {
 const glowBrand = 'bg-brand shadow-[0_0_0_3px_rgb(40_190_70/0.2)]';
 
 const BADGES: Record<BadgeKind, BadgeConfig> = {
-  free: {
-    label: 'Свободна',
-    className: 'bg-white text-brand-text shadow-[0_6px_16px_-6px_rgb(40_190_70/0.6)]',
-    dot: 'solid',
-    dotClassName: glowBrand,
-  },
-  busy: { label: 'Занята', className: 'bg-white text-busy', dot: 'solid', dotClassName: 'bg-busy-dot' },
-  offline: { label: 'Не в сети', className: 'bg-white text-muted', dot: 'ring', dotClassName: 'border-muted' },
-  disabled: { label: 'Отключена', className: 'bg-white text-muted', dot: 'ring', dotClassName: 'border-muted' },
-  mine: {
-    label: 'Ваш сеанс',
-    className: 'bg-ink text-white',
-    dot: 'solid',
-    dotClassName: `${glowBrand} animate-pulse`,
-  },
+  // состояния стенда — одна форма, различаются только цветом текста и точки
+  free: { label: 'Доступен', className: 'bg-white text-brand-text', dot: 'solid', dotClassName: 'bg-brand' },
+  busy: { label: 'Используется', className: 'bg-white text-busy', dot: 'solid', dotClassName: 'bg-busy-dot' },
+  offline: { label: 'Недоступен', className: 'bg-white text-muted', dot: 'solid', dotClassName: 'bg-muted/50' },
+  disabled: { label: 'Отключён', className: 'bg-white text-muted', dot: 'solid', dotClassName: 'bg-muted/50' },
+  mine: { label: 'Ваш сеанс', className: 'bg-white text-brand-text', dot: 'solid', dotClassName: `${glowBrand} animate-pulse` },
   live: {
     label: 'В эфире',
     className: 'border border-white/10 bg-ink/80 text-white backdrop-blur',
     dot: 'solid',
     dotClassName: 'bg-live shadow-[0_0_0_3px_rgb(240_68_56/0.25)] animate-pulse',
   },
-  flashing: { label: 'Прошивка…', className: 'bg-ink text-white' },
-  done: { label: 'Плата прошита', className: 'bg-brand-soft text-brand-text' },
-  error: { label: 'Ошибка', className: 'bg-danger-soft text-danger' },
+  flashing: {
+    label: 'Выполняется прошивка',
+    className: 'bg-surface text-ink',
+    dot: 'solid',
+    dotClassName: `${glowBrand} animate-pulse`,
+  },
+  done: { label: 'Прошивка выполнена', className: 'bg-brand-soft text-brand-text', dot: 'solid', dotClassName: 'bg-brand' },
+  error: { label: 'Ошибка прошивки', className: 'bg-danger-soft text-danger', dot: 'solid', dotClassName: 'bg-danger' },
   session: { label: 'Сеанс активен', className: 'bg-brand-soft text-brand-text', dot: 'solid', dotClassName: glowBrand },
   noSignal: {
     label: 'Нет сигнала',

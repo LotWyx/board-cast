@@ -118,3 +118,61 @@ def test_task_skips_replaced_job(monkeypatch):
     monkeypatch.setattr(flash, "_load", lambda jid: None)
     monkeypatch.setattr(flash.FlashRun, "run", lambda self, *a: pytest.fail("не должна запускаться"))
     flash.run_flash(JOB)
+
+
+# ---------- перезапуск сервера прошивки ----------
+
+class RestartConn:
+    def __init__(self, rows):
+        self.rows, self.queries = rows, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, params))
+        return self
+
+    def fetchall(self):
+        return self.rows
+
+
+def test_restart_fails_interrupted_flashes(monkeypatch):
+    """После перезапуска незавершённые прошивки сразу становятся ошибкой, файлы удаляются,
+    браузер получает итог — студент может прошить заново."""
+    conn = RestartConn([(JOB, "abc.sof")])
+    published, deleted = {}, []
+    monkeypatch.setattr(flash, "connect", lambda: conn)
+    monkeypatch.setattr(flash, "delete_firmware", deleted.append)
+    monkeypatch.setattr(flash, "EventPublisher", lambda job_id: published.setdefault(job_id, Recorder()))
+    started = flash.STARTED_AT
+    assert flash.fail_interrupted(started) == 1
+    sql, params = conn.queries[0]
+    assert "UPDATE jobs" in sql and params == (flash.FAILED, flash.RESTART_MESSAGE, flash.QUEUED, flash.PROCESSING, started)
+    assert deleted == ["abc.sof"]
+    done = published[JOB].events[-1]
+    assert done["type"] == "done" and done["status"] == "failed" and done["error_message"] == flash.RESTART_MESSAGE
+
+
+def test_restart_cleanup_only_on_flash_worker(monkeypatch):
+    """board-worker тоже загружает модуль прошивки, но чужие прошивки при своём запуске не трогает."""
+    calls = []
+    monkeypatch.setattr(flash, "fail_interrupted", lambda before: calls.append(before) or 0)
+
+    class Queue:
+        def __init__(self, name):
+            self.name = name
+
+    def consumer(*names):
+        return type("C", (), {"task_consumer": type("T", (), {"queues": [Queue(n) for n in names]})()})()
+
+    flash._on_worker_ready(consumer("celery"))
+    assert calls == []
+    flash._on_worker_ready(consumer("flash"))
+    assert calls == [flash.STARTED_AT]
+    flash._on_worker_ready(object())  # непонятный отправитель — ничего не делать
+    assert len(calls) == 1
+

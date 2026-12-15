@@ -24,7 +24,7 @@ const variantClass: Record<EmptyVariant, string> = {
 };
 
 const iconToneClass: Record<NonNullable<EmptyStateProps['iconTone']>, string> = {
-  amber: 'size-16 rounded-full bg-[#fcebd5] text-busy',
+  amber: 'size-16 rounded-full bg-busy-soft text-busy',
   gray: 'size-16 rounded-full bg-surface-strong text-muted',
   glass: 'size-16 rounded-full bg-white/10 text-white',
   none: '',

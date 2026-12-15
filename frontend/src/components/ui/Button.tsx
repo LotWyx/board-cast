@@ -1,12 +1,19 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react';
 import { cn } from '../../lib/cn';
 
-export type ButtonVariant = 'primary' | 'outline' | 'dark' | 'onDark' | 'muted';
+/**
+ * primary — главное действие (зелёная); outline — второстепенное; danger — подтверждение
+ * необратимого действия; dangerOutline — необратимое действие в ряду обычных кнопок;
+ * onDark — на тёмном фоне; dark и muted — только для особых случаев.
+ */
+export type ButtonVariant = 'primary' | 'outline' | 'danger' | 'dangerOutline' | 'dark' | 'onDark' | 'muted';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 const variants: Record<ButtonVariant, string> = {
   primary: 'bg-brand-gradient text-ink shadow-brand hover:brightness-105 hover:shadow-brand-hover active:brightness-95',
   outline: 'border border-ink/25 bg-white text-ink hover:border-ink hover:bg-surface/50 active:bg-surface',
+  danger: 'bg-danger text-white hover:bg-[#9e1f15] active:bg-[#8a1b12]',
+  dangerOutline: 'border border-danger/35 bg-white text-danger hover:border-danger hover:bg-danger-soft/60 active:bg-danger-soft',
   dark: 'bg-ink text-white hover:bg-ink-hover active:bg-black',
   onDark: 'border border-white/20 bg-white/[0.06] text-white hover:border-white/40 hover:bg-white/[0.12] active:bg-white/[0.18]',
   muted: 'bg-surface-strong text-ink hover:bg-[#e2e4e2] active:bg-[#d9dbd9]',

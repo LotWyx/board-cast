@@ -24,7 +24,7 @@ export function ResultPanel({ status, progress, lines, boardId }: ResultPanelPro
   return (
     <Card id="flash-result" aria-labelledby="result-title" className="flex scroll-mt-24 flex-col gap-4">
       <CardHeader
-        title="Результат"
+        title="Журнал прошивки"
         titleId="result-title"
         aside={
           (status === 'flashing' && <StatusBadge kind="flashing" />) ||
@@ -53,7 +53,12 @@ export function ResultPanel({ status, progress, lines, boardId }: ResultPanelPro
       )}
 
       {/* новый запуск прошивки (лог очищен) сбрасывает состояние прокрутки панели */}
-      <LogPanel key={lines.length === 0 ? 'empty' : 'run'} lines={lines} state={logState[status]} downloadName={`quartus_pgm_stand${boardId}`} />
+      <LogPanel
+        key={lines.length === 0 ? 'empty' : 'run'}
+        lines={lines}
+        state={logState[status]}
+        downloadName={`quartus_pgm_stand${boardId}`}
+      />
     </Card>
   );
 }

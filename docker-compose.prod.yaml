@@ -15,7 +15,8 @@ services:
     expose:
       - "${APP_PORT}"
     volumes: !override
-      - ./backend/board-config:/board-config:ro
+      # backend пишет hosts.json: администратор добавляет, включает и отключает платы с сайта
+      - ./backend/board-config:/board-config
       - firmware:/data/firmware
     restart: unless-stopped
 

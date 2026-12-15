@@ -1,13 +1,6 @@
-/** Админ-панель на моках (VITE_API=mock, логин admin). Данные живут до перезагрузки. */
-import {
-  ApiError,
-  type Account,
-  type AdminApi,
-  type AdminBoard,
-  type BoardVisit,
-  type LoginRecord,
-  type VisitStats,
-} from './types';
+/** Панель администратора на моках (VITE_API=mock, почта admin). Данные живут до перезагрузки. */
+import { VIDEO_LEVELS } from '../lib/videoQuality';
+import { ApiError, type Account, type AdminApi, type AdminBoard, type BoardVisit, type VisitStats } from './types';
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -21,10 +14,20 @@ const PEOPLE = [
 ];
 
 let accounts: Account[] = [
-  { id: 1, login: 'admin', role: 'admin', fullName: '[Администратор]', active: true, createdAt: minutesAgo(90_000), lastLoginAt: minutesAgo(1), signedIn: true, boardCode: null },
+  {
+    id: 1,
+    login: 'admin@tpu.ru',
+    role: 'admin',
+    fullName: '[Администратор]',
+    active: true,
+    createdAt: minutesAgo(90_000),
+    lastLoginAt: minutesAgo(1),
+    signedIn: true,
+    boardCode: null,
+  },
   ...PEOPLE.map((fullName, i): Account => ({
     id: 10 + i,
-    login: `student${i + 1}`,
+    login: `student${i + 1}@tpu.ru`,
     role: 'student',
     fullName,
     active: i !== 4,
@@ -45,6 +48,7 @@ let boards: AdminBoard[] = Array.from({ length: 6 }, (_, i): AdminBoard => {
     uiId: String(i + 1).padStart(2, '0'),
     code: `board-${i + 1}`,
     configured: i !== 5,
+    configError: null,
     enabled: i !== 4,
     agentUrl: i !== 5 ? `http://10.0.0.${11 + i}:9000` : null,
     available: i !== 3 && i !== 5,
@@ -60,7 +64,15 @@ let boards: AdminBoard[] = Array.from({ length: 6 }, (_, i): AdminBoard => {
           expiresAt: new Date(Date.parse(minutesAgo(4 + i * 20)) + 35 * 60_000).toISOString(),
         }
       : null,
-    flash: i === 0 ? { jobId: 'b0f6c1de-0000-4000-8000-000000000001', status: 'processing', filename: 'lab1_top.sof', createdAt: minutesAgo(0.3) } : null,
+    flash:
+      i === 0
+        ? {
+            jobId: 'b0f6c1de-0000-4000-8000-000000000001',
+            status: 'processing',
+            filename: 'lab1_top.sof',
+            createdAt: minutesAgo(0.3),
+          }
+        : null,
   };
 });
 
@@ -68,20 +80,22 @@ const reasons: BoardVisit['endReason'][] = ['released', 'expired', 'idle', 'rele
 let visits: BoardVisit[] = [
   ...boards.flatMap((b) =>
     b.session
-      ? [{
-          id: 1000 + b.id,
-          boardId: b.id,
-          boardCode: b.code,
-          user: { ...b.session.user, role: 'student' as const },
-          startedAt: b.session.startedAt,
-          lastActivityAt: b.session.lastActivityAt,
-          endedAt: null,
-          endReason: null,
-          endedBy: null,
-          active: true,
-          seconds: Math.round((Date.now() - Date.parse(b.session.startedAt)) / 1000),
-          flashes: 2,
-        }]
+      ? [
+          {
+            id: 1000 + b.id,
+            boardId: b.id,
+            boardCode: b.code,
+            user: { ...b.session.user, role: 'student' as const },
+            startedAt: b.session.startedAt,
+            lastActivityAt: b.session.lastActivityAt,
+            endedAt: null,
+            endReason: null,
+            endedBy: null,
+            active: true,
+            seconds: Math.round((Date.now() - Date.parse(b.session.startedAt)) / 1000),
+            flashes: 2,
+          },
+        ]
       : [],
   ),
   ...Array.from({ length: 24 }, (_, i): BoardVisit => {
@@ -97,7 +111,8 @@ let visits: BoardVisit[] = [
       lastActivityAt: minutesAgo(startedMin - minutes + 2),
       endedAt: minutesAgo(startedMin - minutes),
       endReason: reasons[i % reasons.length],
-      endedBy: reasons[i % reasons.length] === 'admin' ? 'admin' : reasons[i % reasons.length] === 'released' ? a.login : null,
+      endedBy:
+        reasons[i % reasons.length] === 'admin' ? 'admin@tpu.ru' : reasons[i % reasons.length] === 'released' ? a.login : null,
       active: false,
       seconds: minutes * 60,
       flashes: i % 5,
@@ -131,22 +146,6 @@ function findBoard(id: number): AdminBoard {
   return board;
 }
 
-const AGENTS = ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0', 'Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0'];
-const logins: LoginRecord[] = Array.from({ length: 30 }, (_, i): LoginRecord => {
-  const a = accounts[i % accounts.length];
-  const event: LoginRecord['event'] = i % 7 === 3 ? 'failed' : i % 4 === 1 ? 'logout' : 'login';
-  const unknown = event === 'failed' && i % 2 === 1;
-  return {
-    id: 500 - i,
-    at: minutesAgo(3 + i * 47),
-    event,
-    login: unknown ? 'ivanov' : a.login,
-    ip: `10.1.${i % 3}.${20 + (i % 9)}`,
-    userAgent: AGENTS[i % AGENTS.length],
-    user: unknown ? null : person(a),
-  };
-});
-
 function matches(values: (string | null | undefined)[], q?: string) {
   const needle = q?.trim().toLowerCase();
   return !needle || values.some((s) => s?.toLowerCase().includes(needle));
@@ -163,16 +162,6 @@ export const mockAdmin: AdminApi = {
     const board = findBoard(boardId);
     board.enabled = enabled;
     if (!enabled) freeBoard(board, 'board_disabled');
-    return structuredClone(board);
-  },
-
-  async renameBoard(boardId, code) {
-    await delay(300);
-    const board = findBoard(boardId);
-    const next = code.trim();
-    if (!/^[A-Za-z0-9_.-]+$/.test(next)) throw new ApiError('invalid', 'Код: латиница, цифры, точка, дефис, подчёркивание');
-    if (boards.some((b) => b.code === next && b.id !== boardId)) throw new ApiError('conflict', `Код ${next} уже занят`);
-    board.code = next;
     return structuredClone(board);
   },
 
@@ -229,13 +218,38 @@ export const mockAdmin: AdminApi = {
     board.flash = null;
   },
 
-  async cameraFrame() {
-    return null;
+  openCamera(_boardId, { onState }) {
+    // как у студента в демо: кадров нет, VideoPanel показывает иллюстрацию платы
+    onState({ kind: 'connecting' });
+    const timer = window.setTimeout(() => onState({ kind: 'live', level: VIDEO_LEVELS[0], reduced: false }), 600);
+    return () => window.clearTimeout(timer);
   },
 
-  async syncBoards() {
-    await delay(300);
-    return { configured: boards.filter((b) => b.configured).map((b) => b.code), added: [] };
+  async addBoard(code, url, pairCode) {
+    await delay(400);
+    // в моке код 000000 — «неверный», любой другой агент принимает
+    if (pairCode.replace(/\D/g, '') === '000000') throw new ApiError('invalid', 'Неверный код привязки.');
+    if (boards.some((b) => b.code === code)) throw new ApiError('conflict', `Плата ${code} уже есть.`);
+    const address = url.replace(/\/+$/, '').toLowerCase();
+    const same = boards.filter((b) => b.agentUrl?.replace(/\/+$/, '').toLowerCase() === address).map((b) => b.code);
+    if (same.length) throw new ApiError('conflict', `Этот адрес агента уже у ${same.join(', ')}.`);
+    const id = Math.max(0, ...boards.map((b) => b.id)) + 1;
+    const board: AdminBoard = {
+      id,
+      uiId: String(id).padStart(2, '0'),
+      code,
+      configured: true,
+      configError: null,
+      enabled: true,
+      agentUrl: url.replace(/\/+$/, ''),
+      available: false,
+      failedChecks: 0,
+      lastCheckedAt: null,
+      session: null,
+      flash: null,
+    };
+    boards = [...boards, board];
+    return structuredClone(board);
   },
 
   async visits(filter) {
@@ -262,7 +276,14 @@ export const mockAdmin: AdminApi = {
     const { items } = await mockAdmin.visits({ ...filter, limit: 10_000, offset: 0, active: undefined });
     const byUser = new Map<number, VisitStats>();
     for (const v of items) {
-      const s = byUser.get(v.user.id) ?? { user: v.user, sessions: 0, seconds: 0, flashes: 0, lastStartedAt: v.startedAt, active: false };
+      const s = byUser.get(v.user.id) ?? {
+        user: v.user,
+        sessions: 0,
+        seconds: 0,
+        flashes: 0,
+        lastStartedAt: v.startedAt,
+        active: false,
+      };
       s.sessions += 1;
       s.seconds += v.seconds;
       s.flashes += v.flashes;
@@ -271,25 +292,5 @@ export const mockAdmin: AdminApi = {
       byUser.set(v.user.id, s);
     }
     return [...byUser.values()].sort((a, b) => b.seconds - a.seconds);
-  },
-
-  async logins(filter) {
-    await delay(200);
-    const from = filter.from ? Date.parse(filter.from) : -Infinity;
-    const to = filter.to ? Date.parse(filter.to) : Infinity;
-    const items = logins.filter(
-      (l) =>
-        (filter.event === undefined || l.event === filter.event) &&
-        Date.parse(l.at) >= from &&
-        Date.parse(l.at) < to &&
-        matches([l.login, l.user?.fullName, l.ip], filter.q),
-    );
-    const offset = filter.offset ?? 0;
-    return { items: items.slice(offset, offset + (filter.limit ?? 100)), total: items.length };
-  },
-
-  async accounts() {
-    await delay(200);
-    return structuredClone(accounts);
   },
 };

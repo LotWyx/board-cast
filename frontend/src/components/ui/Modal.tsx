@@ -60,7 +60,6 @@ export function Modal({
       className={cn(
         // m-auto возвращает браузерное центрирование модального <dialog>, которое обнуляет preflight Tailwind
         'm-auto bg-transparent p-0 text-ink backdrop:bg-ink/70 backdrop:backdrop-blur-[2px]',
-        'opacity-100 transition-opacity duration-200 starting:opacity-0',
         className,
       )}
     >

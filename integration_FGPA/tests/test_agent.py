@@ -3,9 +3,13 @@
 Запуск из integration_FGPA: python -m pytest tests
 """
 import json
+import re
 import stat
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,7 +38,96 @@ def executable(path: Path, text: str) -> Path:
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "AGENT_TOKEN", "test-token")
     monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "quartus_pgm", FAKE_PGM)))
+    monkeypatch.setattr(main, "camera", main.CameraStream(None))   # камеры нет
     return TestClient(main.app)
+
+
+# ---------- Поддельная камера (OpenCV не нужен) ----------
+
+JPEG = b"\xff\xd8fake-jpeg\xff\xd9"
+
+
+class FakeDevice:
+    """Что «видит» поддельный cv2: открывается ли камера и отдаёт ли кадры."""
+    opens = True
+    grabs = True
+    opened = 0
+
+
+class FakeImage:
+    def __init__(self, h, w):
+        self.shape = (h, w, 3)
+
+
+encoded: list[tuple[tuple, int]] = []   # (shape, quality) каждого кодирования
+
+
+def fake_imencode(ext, img, params):
+    encoded.append((img.shape, params[1]))
+    return True, SimpleNamespace(tobytes=lambda: JPEG)
+
+
+class FakeCapture:
+    def __init__(self, src, backend):
+        FakeDevice.opened += 1
+
+    def isOpened(self):
+        return FakeDevice.opens
+
+    def set(self, *_):
+        return True
+
+    def grab(self):
+        time.sleep(0.01)
+        return FakeDevice.grabs
+
+    def retrieve(self):
+        return True, FakeImage(720, 1280)
+
+    def release(self):
+        pass
+
+
+fake_cv2 = SimpleNamespace(
+    CAP_DSHOW=700, CAP_ANY=0, CAP_PROP_FOURCC=6, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4,
+    CAP_PROP_BUFFERSIZE=38, IMWRITE_JPEG_QUALITY=1,
+    VideoCapture=FakeCapture, VideoWriter=SimpleNamespace(fourcc=lambda *_: 0),
+    imencode=fake_imencode, INTER_AREA=3,
+    resize=lambda img, size, interpolation=None: FakeImage(size[1], size[0]),
+)
+
+
+steady: list = []   # для каких камер агент выключал снижение частоты в темноте
+
+
+@pytest.fixture
+def cam(client, monkeypatch):
+    FakeDevice.opens, FakeDevice.grabs, FakeDevice.opened = True, True, 0
+    monkeypatch.setattr(main, "cv2", fake_cv2)
+    monkeypatch.setattr(main, "CAMERA_FPS", 50.0)
+    monkeypatch.setattr(main, "CAMERA_STALL_SECONDS", 0.3)
+    monkeypatch.setattr(main, "CAMERA_RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(main, "FIRST_FRAME_SECONDS", 1)
+    steady.clear()
+    monkeypatch.setattr(main, "keep_frame_rate", steady.append)   # настоящую камеру не трогаем
+    camera = main.CameraStream(0)
+    monkeypatch.setattr(main, "camera", camera)
+    yield camera
+    camera.stop()
+
+
+def parts(body: bytes) -> list[tuple[dict, bytes]]:
+    """Разбирает multipart/x-mixed-replace на (заголовки, тело)."""
+    result = []
+    for chunk in body.split(b"--frame\r\n")[1:]:
+        head, _, rest = chunk.partition(b"\r\n\r\n")
+        headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+        result.append((headers, rest[: int(headers["Content-Length"])]))
+    return result
+
+
+def stop_later(camera, seconds=0.4):
+    threading.Timer(seconds, camera.stop).start()
 
 
 def upload(client, content=b"design", stream=False, name="lab1.sof"):
@@ -84,3 +177,237 @@ def test_rejects_wrong_file(client):
 
 def test_snapshot_without_camera(client):
     assert client.get("/snapshot", headers=AUTH).status_code == 404
+    assert client.get("/video", headers=AUTH).status_code == 404
+    assert client.get("/check", headers=AUTH).json()["camera"] is None
+
+
+def test_video_requires_token(cam):
+    assert TestClient(main.app).get("/video").status_code == 401
+    assert not cam.running   # без токена камера не включается
+
+
+def test_video_streams_new_frames_with_timestamps(client, cam):
+    stop_later(cam)   # «отключились от платы» — поток заканчивается
+    r = client.get("/video?fps=20", headers=AUTH)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("multipart/x-mixed-replace")
+    got = parts(r.content)
+    frames, last = got[:-1], got[-1]
+    assert len(frames) >= 2 and all(body == JPEG for _, body in frames)
+    stamps = [int(h["X-Timestamp"]) for h, _ in frames]
+    assert stamps == sorted(stamps) and abs(stamps[-1] / 1000 - time.time()) < 5
+    # ограничение fps: 20 кадров/с за ~0.4 с — не больше ~10 кадров (камера даёт 50)
+    assert len(frames) <= 12
+    assert last[0]["Content-Type"] == "application/json"
+    assert json.loads(last[1]) == {"error": "Камера выключена"}
+
+
+def test_snapshot_turns_camera_on(client, cam):
+    r = client.get("/snapshot", headers=AUTH)
+    assert r.status_code == 200 and r.content == JPEG and cam.running
+    assert client.get("/check", headers=AUTH).json()["camera"] is True
+    assert steady == [0]   # при открытии камере запрещено снижать частоту в темноте
+
+
+def test_camera_that_does_not_open(client, cam):
+    FakeDevice.opens = False
+    r = client.get("/snapshot", headers=AUTH)
+    assert r.status_code == 503 and "Не удалось открыть камеру" in r.json()["output"]
+    r = client.get("/video", headers=AUTH)
+    assert r.status_code == 503 and "Не удалось открыть камеру" in r.json()["detail"]
+    check = client.get("/check", headers=AUTH).json()
+    assert check["camera"] is False and "Не удалось открыть камеру" in check["camera_state"]["error"]
+    # камеру подключили — агент сам открывает её снова
+    FakeDevice.opens = True
+    deadline = time.monotonic() + 2
+    while cam.image is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert client.get("/snapshot", headers=AUTH).status_code == 200
+
+
+def test_camera_unplugged_during_stream(client, cam):
+    threading.Timer(0.3, lambda: setattr(FakeDevice, "grabs", False)).start()
+    r = client.get("/video", headers=AUTH)
+    *frames, last = parts(r.content)
+    assert frames and json.loads(last[1])["error"].startswith("Камера перестала передавать изображение")
+    assert cam.running   # агент пытается открыть камеру заново
+    FakeDevice.grabs = True
+    time.sleep(0.4)
+    assert client.get("/snapshot", headers=AUTH).status_code == 200
+
+
+def test_camera_follows_board_session(client, cam, monkeypatch):
+    r = client.post("/camera/start", headers=AUTH).json()
+    assert r["session"] and r["running"] and cam.wanted()
+    time.sleep(0.2)
+    assert client.get("/check", headers=AUTH).json()["camera"] is True
+    r = client.post("/camera/stop", headers=AUTH).json()
+    assert not r["session"] and not r["running"] and not cam.wanted()
+    assert client.post("/camera/start").status_code == 401
+
+
+def test_encodes_every_second_frame_of_30fps_camera(cam, monkeypatch):
+    """Камера 30 кадров/с с дрожанием, CAMERA_FPS=15 — кодируется каждый второй кадр, а не третий."""
+    start = time.monotonic()
+    ticks = iter(range(10_000))
+
+    def grab(self):
+        n = next(ticks)
+        # кадры каждые 33.3 мс, чётные приходят на 0.5 мс раньше
+        target = start + n / 30 - (0.0005 if n % 2 == 0 else 0)
+        time.sleep(max(0.0, target - time.monotonic()))
+        return True
+    monkeypatch.setattr(FakeCapture, "grab", grab)
+    monkeypatch.setattr(main, "CAMERA_FPS", 15.0)
+    cam.start()
+    time.sleep(0.3)
+    first = cam.frame_id
+    time.sleep(1.0)
+    assert 13 <= cam.frame_id - first <= 16
+
+
+def test_video_size_and_quality_chosen_by_viewer(cam):
+    """width уменьшает кадр с сохранением пропорций, quality уходит в JPEG; одинаковые
+    настройки кодируются один раз на кадр, кадры без зрителей не кодируются."""
+    cam.start()
+    deadline = time.monotonic() + 1
+    while cam.image is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    encoded.clear()
+    time.sleep(0.2)
+    assert encoded == []        # никто не смотрит — кодировать нечего
+    cam.stop()                  # дальше кадр не меняется
+    cam.image, cam.frame_id = FakeImage(720, 1280), 99
+    first, second = cam.jpeg(640, 50), cam.jpeg(640, 50)
+    assert first == second and first[1] == 99
+    assert encoded == [((360, 640, 3), 50)]   # закодирован один раз на двоих
+    cam.jpeg(4000, None)        # шире кадра — не увеличиваем, качество по умолчанию
+    assert encoded[-1] == ((720, 1280, 3), main.CAMERA_QUALITY)
+
+
+def test_video_params_validated(client, cam):
+    for query in ("width=100", "quality=10", "quality=99", "fps=0", "fps=61"):
+        assert client.get(f"/video?{query}", headers=AUTH).status_code == 422, query
+
+
+def test_camera_stops_when_nobody_watches(cam, monkeypatch):
+    monkeypatch.setattr(main, "CAMERA_IDLE_SECONDS", 0.2)
+    cam.touch()
+    assert cam.wanted() and cam.running
+    time.sleep(0.3)
+    assert not cam.wanted()
+
+
+# ---------- Привязка к серверу по коду ----------
+
+TOKEN = "k" * 43
+
+
+@pytest.fixture
+def unpaired(tmp_path, monkeypatch):
+    """Агент без ключа: в консоли показан код привязки."""
+    monkeypatch.setattr(main, "AGENT_TOKEN", None)
+    monkeypatch.setattr(main, "AGENT_TOKEN_FILE", tmp_path / "data" / "agent-token")
+    monkeypatch.setattr(main, "PAIR_FAIL_DELAY", 0)
+    monkeypatch.setattr(main, "camera", main.CameraStream(None))
+    main.load_token()
+    return TestClient(main.app)
+
+
+def test_unpaired_agent_shows_code_and_refuses_requests(capsys, unpaired):
+    assert re.fullmatch(r"\d{6}", main.pair_code)
+    assert f"{main.pair_code[:3]} {main.pair_code[3:]}" in capsys.readouterr().out
+    assert unpaired.get("/check").status_code == 401
+
+
+def test_pair_saves_token(unpaired):
+    r = unpaired.post("/pair", json={"code": f"{main.pair_code[:3]} {main.pair_code[3:]}", "token": TOKEN})
+    assert r.status_code == 200 and r.json()["ok"]
+    assert main.AGENT_TOKEN == TOKEN and main.pair_code is None
+    assert main.AGENT_TOKEN_FILE.read_text().strip() == TOKEN
+    assert oct(main.AGENT_TOKEN_FILE.stat().st_mode & 0o777) == "0o600"
+    assert unpaired.get("/status", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    # второй раз — нельзя: ключ уже есть
+    assert unpaired.post("/pair", json={"code": "000000", "token": "x" * 43}).status_code == 409
+    assert main.AGENT_TOKEN == TOKEN
+
+
+def test_saved_token_loaded_on_start(unpaired):
+    main.AGENT_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    main.AGENT_TOKEN_FILE.write_text(TOKEN + "\n")
+    main.AGENT_TOKEN = None
+    main.load_token()
+    assert main.AGENT_TOKEN == TOKEN
+
+
+def test_wrong_code_changes_after_attempts(unpaired):
+    first = main.pair_code
+    wrong = f"{(int(first) + 1) % 10**6:06d}"
+    for _ in range(main.PAIR_ATTEMPTS - 1):
+        r = unpaired.post("/pair", json={"code": wrong, "token": TOKEN})
+        assert r.status_code == 403 and main.pair_code == first
+    r = unpaired.post("/pair", json={"code": wrong, "token": TOKEN})
+    assert r.status_code == 403 and "новый код" in r.json()["output"]
+    assert main.pair_failures == 0 and main.AGENT_TOKEN is None
+    assert not main.AGENT_TOKEN_FILE.exists()
+
+
+def test_pair_rejects_bad_token(unpaired):
+    assert unpaired.post("/pair", json={"code": main.pair_code, "token": "short"}).status_code == 422
+    assert main.AGENT_TOKEN is None
+
+
+def test_token_from_env_disables_pairing(client):
+    assert client.post("/pair", json={"code": "000000", "token": TOKEN}).status_code == 409
+    assert main.AGENT_TOKEN == "test-token"
+
+
+# ---------- Вывод quartus_pgm по строке ----------
+
+SLOW_PGM = """#!/bin/sh
+if [ -t 1 ]; then echo "stdout: терминал"; else echo "stdout: файл"; fi
+echo "Info: первая строка"
+sleep 0.6
+printf '\\033[32mInfo (209011): Successfully performed operation(s)\\033[0m\\n'
+"""
+
+
+def _streamed(tmp_path, monkeypatch):
+    """Строки в том порядке и в то время, когда их отдал run_streaming."""
+    pgm = executable(tmp_path / "slow_pgm", SLOW_PGM)
+    seen = []
+    t0 = time.monotonic()
+    code, out, timed_out = main.run_streaming([str(pgm)], tmp_path, lambda line: seen.append((line, time.monotonic() - t0)), 10)
+    return code, out, timed_out, seen
+
+
+def test_pty_lines_arrive_while_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "QUARTUS_PTY", True)
+    code, out, timed_out, seen = _streamed(tmp_path, monkeypatch)
+    lines = [line for line, _ in seen]
+    assert code == 0 and not timed_out
+    assert lines == ["stdout: терминал", "Info: первая строка", "Info (209011): Successfully performed operation(s)"]
+    assert seen[1][1] < 0.5 < seen[2][1]   # первая строка пришла до конца работы, а не пачкой в конце
+    assert "\x1b" not in out and "\r" not in out
+
+
+def test_file_fallback_still_works(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "QUARTUS_PTY", False)
+    code, _, _, seen = _streamed(tmp_path, monkeypatch)
+    assert code == 0 and seen[0][0] == "stdout: файл" and seen[-1][0].startswith("Info (209011)")
+
+
+def test_pty_timeout_kills_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "QUARTUS_PTY", True)
+    pgm = executable(tmp_path / "hang", "#!/bin/sh\necho start\nsleep 30\n")
+    t0 = time.monotonic()
+    _, out, timed_out = main.run_streaming([str(pgm)], tmp_path, lambda line: None, 0.5)
+    assert timed_out and out == "start" and time.monotonic() - t0 < 5
+
+
+def test_pty_child_keeping_terminal_does_not_hang(tmp_path, monkeypatch):
+    """Дочерний процесс (как jtagd) унаследовал терминал и живёт дальше — не ждём его."""
+    monkeypatch.setattr(main, "QUARTUS_PTY", True)
+    pgm = executable(tmp_path / "spawner", "#!/bin/sh\n(sleep 5) &\necho done\n")
+    t0 = time.monotonic()
+    code, out, _ = main.run_streaming([str(pgm)], tmp_path, lambda line: None, 10)
+    assert code == 0 and out == "done" and time.monotonic() - t0 < 2

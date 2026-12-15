@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Link, NavLink, useMatch } from 'react-router-dom';
-import { LayoutGrid, LogOut, Menu, ShieldCheck } from 'lucide-react';
+import { Link, NavLink, useMatch, useNavigate } from 'react-router-dom';
+import { CircleHelp, LayoutGrid, LogOut, Menu, ScrollText } from 'lucide-react';
 import { BoardCastWordmark, TpuLogo, TpuMark } from '../ui/Logo';
 import { IconButton } from '../ui/Button';
 import { Avatar } from '../ui/Avatar';
@@ -9,6 +9,7 @@ import { useScrolled } from '../../hooks/useScrolled';
 import type { Board, Session, User } from '../../api';
 import { SessionPill } from './SessionPill';
 import { MobileMenu } from './MobileMenu';
+import { replayTour } from '../onboarding/Tour';
 
 interface NavbarProps {
   user: User;
@@ -21,19 +22,31 @@ export function Navbar({ user, session, sessionBoard, onLogout }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const scrolled = useScrolled();
   const onBoardsList = useMatch('/boards') !== null;
-  const onAdmin = useMatch('/admin') !== null;
+  const navigate = useNavigate();
+  const onJournal = useMatch('/journal') !== null;
   const onSessionStand = useMatch(`/boards/${session?.boardId ?? '__none__'}`) !== null;
 
   const pill = (compact: boolean) =>
     session && (
-      <SessionPill
-        compact={compact}
-        boardId={session.boardId}
-        boardName={sessionBoard?.name ?? `Стенд ${session.boardId}`}
-        endsAt={session.endsAt}
-        active={onSessionStand}
-      />
+      <div data-tour="session" className="rounded-full">
+        <SessionPill
+          compact={compact}
+          boardId={session.boardId}
+          boardName={sessionBoard?.name ?? `Стенд ${session.boardId}`}
+          endsAt={session.endsAt}
+          totalSeconds={session.totalSeconds}
+          active={onSessionStand}
+        />
+      </div>
     );
+
+  // обучение есть на списке стендов и на странице стенда; из админки — переходим к списку
+  const showTour = () => {
+    if (onJournal) {
+      navigate('/boards');
+      window.setTimeout(replayTour, 300);
+    } else replayTour();
+  };
 
   return (
     <>
@@ -71,7 +84,7 @@ export function Navbar({ user, session, sessionBoard, onLogout }: NavbarProps) {
           >
             <Link
               to="/boards"
-              aria-label="BoardCast — к списку плат"
+              aria-label="BoardCast — к списку стендов"
               className="focus-ring flex min-h-11 items-center gap-3 rounded-xl transition-opacity duration-200 hover:opacity-80"
             >
               <TpuLogo className="max-lg:hidden" />
@@ -91,18 +104,18 @@ export function Navbar({ user, session, sessionBoard, onLogout }: NavbarProps) {
                 )}
               >
                 <LayoutGrid className="size-[18px]" />
-                Платы
+                Стенды
               </NavLink>
               {user.role === 'admin' && (
                 <NavLink
-                  to="/admin"
+                  to="/journal"
                   className={cn(
                     'focus-ring inline-flex min-h-11 items-center gap-2.5 rounded-full px-5 text-base font-semibold text-ink transition-all duration-200 hover:bg-surface active:scale-[0.98]',
-                    onAdmin && 'bg-surface',
+                    onJournal && 'bg-surface',
                   )}
                 >
-                  <ShieldCheck className="size-[18px]" />
-                  Админ
+                  <ScrollText className="size-[18px]" />
+                  Журнал
                 </NavLink>
               )}
 
@@ -112,7 +125,10 @@ export function Navbar({ user, session, sessionBoard, onLogout }: NavbarProps) {
 
               <div className="flex items-center gap-3">
                 <Avatar initials={user.initials} />
-                <span className="max-w-[180px] truncate text-base text-muted">{user.name}</span>
+                <span className="max-w-[180px] truncate text-base font-semibold text-ink">{user.name}</span>
+                <IconButton label="Как пользоваться" data-tour="help" onClick={showTour}>
+                  <CircleHelp className="size-[18px]" />
+                </IconButton>
                 <IconButton label="Выйти" onClick={onLogout}>
                   <LogOut className="size-[18px]" />
                 </IconButton>
@@ -139,6 +155,10 @@ export function Navbar({ user, session, sessionBoard, onLogout }: NavbarProps) {
         sessionBoard={sessionBoard}
         onBoardsList={onBoardsList}
         onClose={() => setMenuOpen(false)}
+        onShowTour={() => {
+          setMenuOpen(false);
+          window.setTimeout(showTour, 350);
+        }}
         onLogout={() => {
           setMenuOpen(false);
           onLogout();

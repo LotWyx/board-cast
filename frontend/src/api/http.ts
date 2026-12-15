@@ -6,16 +6,20 @@
  *
  * Прошивка: POST /board/jobs ставит её в очередь и возвращает job_id, ход прошивки
  * (строки quartus_pgm и итог) приходит по WebSocket /ws/jobs/{job_id}.
+ *
+ * Камера: MJPEG-поток GET /board/video — api/video.ts.
  */
+import { toEmail } from '../lib/email';
 import { loadAuth } from '../lib/authStorage';
 import { HttpError, readToken, request, writeToken, wsUrl } from './client';
 import { httpAdmin } from './adminHttp';
 import { toLogLine, toLogLines } from '../lib/log';
+import { streamVideo } from './video';
 import {
   ApiError,
   type Board,
   type BoardCastApi,
-  type BoardHealth,
+  type CameraHandlers,
   type FirmwareRef,
   type FlashStatus,
   type LogLine,
@@ -27,9 +31,6 @@ import {
 const CHIP = '5CGXFC5C6F27C7';
 /** Как часто страница стенда проверяет связь со стендом, мс */
 const HEALTH_POLL_MS = 10_000;
-/** Кадр камеры: раз в секунду, а если камера молчит — реже */
-const CAMERA_POLL_MS = 1_000;
-const CAMERA_RETRY_MS = 5_000;
 /** Подписки «сообщить, когда освободится» */
 const NOTIFY_POLL_MS = 30_000;
 const RECENT_LIMIT = 3;
@@ -46,6 +47,8 @@ export interface BoardOut {
   /** mine — занята мной (возможно, с другого устройства); disabled — видит только администратор */
   status: 'free' | 'busy' | 'mine' | 'unavailable' | 'disabled';
   seconds_left: number | null;
+  /** через сколько секунд мне можно снова занять плату (после своего сеанса) */
+  cooldown_seconds?: number | null;
 }
 
 export const uiId = (boardId: number) => String(boardId).padStart(2, '0');
@@ -61,6 +64,12 @@ export function toBoard(b: BoardOut, now = Date.now()): Board {
       minute: '2-digit',
     });
   }
+  if (b.cooldown_seconds) {
+    board.cooldownUntil = new Date(now + b.cooldown_seconds * 1000).toLocaleTimeString('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
   return board;
 }
 
@@ -68,6 +77,7 @@ export interface TimingOut {
   seconds_to_end: number;
   seconds_left: number;
   seconds_to_idle_warning: number | null;
+  session_seconds?: number;
 }
 
 /** Сроки сеанса по часам браузера: сервер отдаёт «через сколько секунд», так не мешает расхождение часов */
@@ -76,6 +86,7 @@ export function toTiming(t: TimingOut, now = Date.now()): SessionTiming {
     endsAt: now + t.seconds_to_end * 1000,
     expiresAt: now + t.seconds_left * 1000,
     idleWarningAt: t.seconds_to_idle_warning === null ? null : now + t.seconds_to_idle_warning * 1000,
+    ...(t.session_seconds ? { totalSeconds: t.session_seconds } : {}),
   };
 }
 
@@ -92,8 +103,8 @@ interface MeOut {
 }
 
 export function toUser(me: MeOut): User {
-  const name = me.full_name.trim() || me.login;
-  return { login: me.login, name, initials: initialsOf(name), role: me.role, fullName: me.full_name };
+  const name = me.full_name.trim() || toEmail(me.login);
+  return { login: toEmail(me.login), name, initials: initialsOf(name), role: me.role, fullName: me.full_name };
 }
 
 interface JobOut {
@@ -132,7 +143,7 @@ async function boardCode(boardId: string): Promise<string> {
 function boardSessionId(boardId: string): number {
   const session = loadAuth().session;
   if (session?.boardId !== boardId || !session.sessionId) {
-    throw new ApiError('not_found', 'Сеанс с платой не найден, подключитесь заново');
+    throw new ApiError('not_found', 'Сеанс не найден. Подключитесь повторно.');
   }
   return session.sessionId;
 }
@@ -151,7 +162,10 @@ function notifyFreed(boards: Board[]) {
     if (watchedFree.has(board.id) && board.status === 'free') {
       watchedFree.delete(board.id);
       if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification(`${board.name} свободен`, { body: 'Можно занять плату в BoardCast', tag: `board-${board.id}` });
+        new Notification(`${board.name} доступен`, {
+          body: 'Стенд доступен для подключения в BoardCast.',
+          tag: `board-${board.id}`,
+        });
       }
     }
   }
@@ -163,13 +177,9 @@ function notifyFreed(boards: Board[]) {
 
 // ---------- Камера ----------
 
-async function cameraFrame(boardId: string): Promise<string | null> {
-  try {
-    const { response } = await request<void>('/board/camera.jpg', { headers: sessionHeaders(boardId), raw: true });
-    return URL.createObjectURL(await response.blob());
-  } catch {
-    return null;
-  }
+/** Видео с камеры своего стенда: GET /board/video (сеанс — в заголовке B-Session-Id) */
+function openCamera(boardId: string, handlers: CameraHandlers): () => void {
+  return streamVideo('/board/video', () => sessionHeaders(boardId), handlers);
 }
 
 async function boardOnline(boardId: string): Promise<boolean> {
@@ -277,7 +287,7 @@ class FlashSession {
       try {
         const { data } = await request<JobOut>('/board/jobs/status', { headers: sessionHeaders(this.boardId) });
         if (data.job_id !== this.jobId) {
-          this.finish({ type: 'done', status: 'failed', error_message: 'Прошивка заменена новой' });
+          this.finish({ type: 'done', status: 'failed', error_message: 'Прошивка прервана: запущена новая прошивка.' });
           return;
         }
         if (data.status === 'done' || data.status === 'failed') {
@@ -295,7 +305,7 @@ class FlashSession {
       } catch (e) {
         // сеанс закончился — итога уже не узнать
         if (e instanceof ApiError || (e instanceof HttpError && e.status === 401)) {
-          this.finish({ type: 'done', status: 'failed', error_message: 'Сеанс с платой завершён' });
+          this.finish({ type: 'done', status: 'failed', error_message: 'Сеанс работы с платой завершён.' });
           return;
         }
         /* сеть моргнула — попробуем ещё */
@@ -330,8 +340,8 @@ export const httpApi: BoardCastApi = {
       });
       token = data.access_token;
     } catch (e) {
-      if (e instanceof HttpError && e.status === 422) throw new ApiError('auth', 'Введите логин и пароль');
-      if (e instanceof HttpError && [401, 403, 429].includes(e.status)) throw new ApiError('auth', e.message);
+      if (e instanceof HttpError && e.status === 422) throw new ApiError('auth', 'Введите адрес электронной почты и пароль.');
+      if (e instanceof HttpError && [400, 401, 403, 429].includes(e.status)) throw new ApiError('auth', e.message);
       throw e;
     }
     writeToken(token, remember);
@@ -385,10 +395,10 @@ export const httpApi: BoardCastApi = {
 
   async extendSession(boardId) {
     try {
-      const { data } = await request<TimingOut>(
-        `/board/sessions/${encodeURIComponent(await boardCode(boardId))}/extend`,
-        { method: 'POST', headers: sessionHeaders(boardId) },
-      );
+      const { data } = await request<TimingOut>(`/board/sessions/${encodeURIComponent(await boardCode(boardId))}/extend`, {
+        method: 'POST',
+        headers: sessionHeaders(boardId),
+      });
       return toTiming(data);
     } catch (e) {
       if (e instanceof HttpError && (e.status === 410 || e.status === 401)) {
@@ -409,63 +419,37 @@ export const httpApi: BoardCastApi = {
   },
 
   async notifyWhenFree(boardId) {
-    if (!('Notification' in window)) throw new Error('Браузер не поддерживает уведомления');
+    if (!('Notification' in window)) throw new Error('Браузер не поддерживает уведомления.');
     const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
-    if (permission !== 'granted') throw new Error('Разрешите уведомления для сайта в настройках браузера');
+    if (permission !== 'granted') throw new Error('Разрешите уведомления для сайта в настройках браузера.');
     watchedFree.add(boardId);
     notifyTimer ??= window.setInterval(() => void fetchBoards().catch(() => {}), NOTIFY_POLL_MS);
   },
 
   watchBoard(boardId, cb) {
     let alive = true;
-    let health: BoardHealth = { online: true, camera: false };
-    let frameTimer: number | undefined;
-    const update = (next: BoardHealth) => {
-      if (health.frameUrl && health.frameUrl !== next.frameUrl) URL.revokeObjectURL(health.frameUrl);
-      health = next;
-      if (alive) cb(next);
-    };
-
     const pollOnline = () =>
       boardOnline(boardId)
-        .then((online) => alive && update({ ...health, online }))
+        .then((online) => alive && cb({ online }))
         .catch(() => {
           /* сеть моргнула — состояние не меняем, проверим на следующем шаге */
         });
-    const pollFrame = async () => {
-      if (!alive) return;
-      const frameUrl = await cameraFrame(boardId);
-      if (!alive) {
-        if (frameUrl) URL.revokeObjectURL(frameUrl);
-        return;
-      }
-      update({ ...health, camera: frameUrl !== null, frameUrl: frameUrl ?? undefined });
-      frameTimer = window.setTimeout(pollFrame, frameUrl ? CAMERA_POLL_MS : CAMERA_RETRY_MS);
-    };
 
-    cb(health);
+    cb({ online: true });
     void pollOnline();
-    void pollFrame();
     const id = window.setInterval(pollOnline, HEALTH_POLL_MS);
     return () => {
       alive = false;
       window.clearInterval(id);
-      window.clearTimeout(frameTimer);
-      if (health.frameUrl) URL.revokeObjectURL(health.frameUrl);
     };
   },
 
   async reconnectBoard(boardId) {
     if (!(await boardOnline(boardId))) throw new ApiError('board_offline', 'Стенд не отвечает');
-    return { online: true, camera: false };
+    return { online: true };
   },
 
-  async refreshCamera(boardId) {
-    const frameUrl = await cameraFrame(boardId);
-    // кадр подхватит watchBoard; этот сразу освобождаем
-    if (frameUrl) URL.revokeObjectURL(frameUrl);
-    return { online: true, camera: frameUrl !== null };
-  },
+  openCamera,
 
   async uploadFirmware(file) {
     localSeq += 1;
@@ -498,12 +482,12 @@ export const httpApi: BoardCastApi = {
     void (async () => {
       const file = localFiles.get(firmwareId);
       if (!file) {
-        fail('Файл не найден, выберите его заново');
+        fail('Файл не найден. Выберите файл повторно.');
         return;
       }
       const form = new FormData();
       form.append('file', file, file.name);
-      handlers.onLine({ text: 'Файл отправлен, ждём программатор…', tone: 'muted' }, 5);
+      handlers.onLine({ text: 'Файл передан на стенд. Ожидание программатора…', tone: 'muted' }, 5);
       try {
         const { data } = await request<{ job_id: string }>('/board/jobs', {
           method: 'POST',
@@ -521,7 +505,7 @@ export const httpApi: BoardCastApi = {
         });
         session.connect();
       } catch (e) {
-        fail(e instanceof Error ? e.message : 'Нет связи с сервером');
+        fail(e instanceof Error ? e.message : 'Сервер недоступен. Попробуйте позже.');
       }
     })();
 

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 import httpx
 import psycopg
+from celery.signals import worker_ready
 
 from app.celery_app import celery_app
 from app.db import connect
@@ -27,18 +28,26 @@ log = logging.getLogger(__name__)
 COMPUTER_TIMEOUT = float(os.environ.get("COMPUTER_TIMEOUT", "150"))
 # Прошивка, зависшая дольше этого (упал воркер), помечается неудачной и освобождает плату
 STUCK_MINUTES = int(os.environ.get("FLASH_STUCK_MINUTES", "10"))
+# Когда запущен этот процесс: прошивки, созданные раньше, после перезапуска уже никто не выполняет
+STARTED_AT = datetime.now(timezone.utc)
+RESTART_MESSAGE = "Прошивка прервана: сервер прошивки перезапускался. Загрузите файл ещё раз."
 
 
 def _load(job_id: str):
-    """(payload_json, board_code, is_enabled) ожидающей прошивки или None."""
+    """(payload_json, board_code, включена ли плата) ожидающей прошивки или None."""
     with connect() as conn:
-        return conn.execute(
-            "SELECT j.payload_json, b.board_code, b.is_enabled FROM jobs j "
+        row = conn.execute(
+            "SELECT j.payload_json, b.board_code FROM jobs j "
             "JOIN board_sessions s ON s.board_session_id = j.board_session_id "
             "JOIN boards b ON b.board_id = s.board_id "
             "WHERE j.job_id = %s AND j.status_id = %s",
             (job_id, QUEUED),
         ).fetchone()
+    if row is None:
+        return None
+    payload, board_code = row
+    # включена ли плата — решает hosts.json
+    return payload, board_code, bool(load_hosts().get(board_code, {}).get("is_enabled"))
 
 
 def _set_processing(job_id: str) -> None:
@@ -150,7 +159,7 @@ class FlashRun:
                             return
             self.fail("Связь с компьютером стенда оборвалась")
         except httpx.TimeoutException:
-            self.fail("Компьютер стенда не ответил вовремя")
+            self.fail("Компьютер стенда не ответил за отведённое время.")
         except httpx.HTTPError:
             self.fail("Компьютер стенда недоступен")
         except OSError:
@@ -190,3 +199,46 @@ def fail_stuck() -> None:
         ).fetchall()
     for (name,) in rows:
         delete_firmware(name)
+
+
+def fail_interrupted(before: datetime) -> int:
+    """Прошивки «в очереди» и «выполняется», созданные до запуска, — в «ошибку»: их процесс
+    остановлен вместе с сервером. Студент сразу видит итог и может прошить заново,
+    не дожидаясь fail_stuck. Возвращает, сколько прошивок прервано."""
+    with connect() as conn:
+        rows = conn.execute(
+            "UPDATE jobs SET status_id = %s, error_message = %s, "
+            "payload_json = payload_json || jsonb_build_object('finished_at', now()) "
+            "WHERE status_id IN (%s, %s) AND (payload_json->>'created_at')::timestamptz < %s "
+            "RETURNING job_id, payload_json->>'file'",
+            (FAILED, RESTART_MESSAGE, QUEUED, PROCESSING, before),
+        ).fetchall()
+    for job_id, name in rows:
+        delete_firmware(name)
+        events = EventPublisher(str(job_id))
+        events.publish({"type": "line", "text": f"Error: {RESTART_MESSAGE}"})
+        events.publish({"type": "done", "status": "failed", "flash_ok": False, "error_message": RESTART_MESSAGE})
+    return len(rows)
+
+
+def _consumes_flash(consumer) -> bool:
+    """Запущен ли сервер прошивки (очередь flash), а не board-worker: тот тоже загружает этот модуль."""
+    try:
+        return any(q.name == "flash" for q in consumer.task_consumer.queues)
+    except AttributeError:
+        return False
+
+
+@worker_ready.connect
+def _on_worker_ready(sender=None, **_) -> None:
+    if not _consumes_flash(sender):
+        return
+    try:
+        count = fail_interrupted(STARTED_AT)
+    except psycopg.Error:
+        log.exception("Не удалось завершить прошивки, прерванные перезапуском")
+        return
+    if count:
+        log.warning("Прошивок, прерванных перезапуском: %s", count)
+    else:
+        log.info("Прошивок, прерванных перезапуском, нет")
