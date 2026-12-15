@@ -1,0 +1,19 @@
+services:
+  agent:
+    build: .
+    restart: unless-stopped
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN:?Укажите токен агента}
+      AGENT_PORT: ${AGENT_PORT:-9000}
+      QUARTUS_PGM: ${QUARTUS_PGM:?Укажите путь до quartus_pgm}
+      CABLE: ${CABLE:-}
+      CAMERA_INPUT: ${CAMERA_INPUT:-}
+      CAMERA_FPS: ${CAMERA_FPS:-2}
+    ports:
+      - "${AGENT_PORT:-9000}:${AGENT_PORT:-9000}"
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
+      # Камера стенда: раскомментируйте и задайте CAMERA_INPUT=-f v4l2 -i /dev/video0
+      # - /dev/video0:/dev/video0
+    volumes:
+      - "${QUARTUS_DIR:?Укажите каталог Quartus}:${QUARTUS_DIR}:ro"

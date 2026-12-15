@@ -1,0 +1,127 @@
+include:
+  - db/compose.yaml
+
+x-board-environment: &board-environment
+  DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:${POSTGRES_PORT}/${POSTGRES_DB}
+  HOSTS_FILE: /board-config/hosts.json
+  CELERY_BROKER_URL: redis://redis:6379/0
+  BOARD_HEALTH_INTERVAL: ${BOARD_HEALTH_INTERVAL:-30}
+  BOARD_HEALTH_FAILURE_LIMIT: ${BOARD_HEALTH_FAILURE_LIMIT:-3}
+  BOARD_SESSION_MINUTES: ${BOARD_SESSION_MINUTES:-90}
+  BOARD_IDLE_MINUTES: ${BOARD_IDLE_MINUTES:-30}
+  BOARD_IDLE_GRACE_MINUTES: ${BOARD_IDLE_GRACE_MINUTES:-5}
+  FIRMWARE_DIR: /data/firmware
+
+x-board-task: &board-task
+  build:
+    context: ./backend
+    target: prod
+    args:
+      PYTHON_VERSION: ${PYTHON_VERSION}
+  environment: *board-environment
+  volumes:
+    - ./backend/board-config:/board-config:ro
+    - firmware:/data/firmware
+  networks: [default, redis_private]
+  depends_on:
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  backend:
+    build:
+      context: ./backend
+      target: dev
+      args:
+        PYTHON_VERSION: ${PYTHON_VERSION}
+    # Автоперезапуск при изменении кода, только для разработки
+    command: uvicorn app.main:app --host ${APP_HOST} --port ${APP_PORT} --reload
+    ports:
+      - "${WEB_PORT}:${APP_PORT}"
+    environment:
+      <<: *board-environment
+      APP_HOST: ${APP_HOST}
+      APP_PORT: ${APP_PORT}
+      BOARD_AGENT_URL: ${BOARD_AGENT_URL:-}
+      BOARD_AGENT_TOKEN: ${BOARD_AGENT_TOKEN:-}
+      SMOKE_BASE_URL: http://backend:${APP_PORT}
+    volumes:
+      # Код с компьютера виден в контейнере, пересобирать образ после правок не нужно
+      - ./backend/app:/code/app
+      - ./backend/tests:/code/tests
+      - ./backend/board-config:/board-config:ro
+      - firmware:/data/firmware
+    networks: [default, redis_private]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Сайт: собранный фронтенд и прокси /api -> backend (включая WebSocket)
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_UPSTREAM: backend:${APP_PORT}
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    networks: [redis_private]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  board-worker:
+    <<: *board-task
+    command: celery -A app.routes.board_dialog:celery_app worker --loglevel=INFO --concurrency=2 -Q celery
+
+  # Прошивка: долгие задачи, ждут ответа агента. Потоки, а не процессы — каждая задача почти всё время ждёт сеть.
+  flash-worker:
+    <<: *board-task
+    command: celery -A app.routes.board_dialog:celery_app worker --loglevel=INFO -Q flash --pool threads --concurrency=${FLASH_CONCURRENCY:-16}
+
+  board-beat:
+    <<: *board-task
+    networks: [redis_private]
+    command: celery -A app.routes.board_dialog:celery_app beat --loglevel=INFO --schedule=/tmp/celerybeat-schedule
+
+  db:
+    image: postgres:${POSTGRES_VERSION}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      # По этой переменной порт выбирают и сервер PostgreSQL, и pg_isready
+      PGPORT: ${POSTGRES_PORT}
+    ports:
+      - 127.0.0.1:${POSTGRES_PORT}:${POSTGRES_PORT}
+    volumes:
+      # Данные БД переживают пересоздание контейнера
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: ${DB_HEALTHCHECK_INTERVAL}
+      timeout: ${DB_HEALTHCHECK_TIMEOUT}
+      retries: ${DB_HEALTHCHECK_RETRIES}
+
+volumes:
+  postgres_data:
+  # Загруженные .sof: переживают пересоздание контейнеров
+  firmware:
+
+networks:
+  redis_private:
+    internal: true

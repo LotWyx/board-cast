@@ -1,0 +1,22 @@
+.env
+backend/app/hosts.json
+.idea/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+backend/board-config/hosts.json
+
+# Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+frontend/*.tsbuildinfo
+frontend/.env.local
+frontend/.env.*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*

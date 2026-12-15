@@ -1,0 +1,13 @@
+.env
+app/hosts.json
+.git
+.venv
+venv
+__pycache__
+.pytest_cache
+*.pyc
+*.sof
+Dockerfile
+.dockerignore
+
+board-config

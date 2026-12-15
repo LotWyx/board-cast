@@ -1,0 +1,84 @@
+@import 'tailwindcss';
+
+/* Дизайн-токены BoardCast (из UI-кита макета) */
+@theme {
+  --font-sans: 'Manrope', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ink: #141414;
+  --color-ink-hover: #2a2c2a;
+  --color-brand: #28be46;
+  --color-brand-light: #3dd466;
+  --color-brand-text: #17752a;
+  --color-brand-soft: #e6f6e9;
+  --color-surface: #f3f4f3;
+  --color-surface-strong: #ebeceb;
+  --color-muted: #555a55;
+  --color-busy: #8a4600;
+  --color-busy-dot: #e07a12;
+  --color-busy-soft: #fff4e8;
+  --color-danger: #b42318;
+  --color-danger-soft: #fdecea;
+  --color-live: #f04438;
+  --color-forest: #173521;
+  --color-night: #0e120e;
+
+  --radius-card: 28px;
+  --radius-panel: 20px;
+
+  --shadow-card: 0 12px 32px -16px rgb(20 20 20 / 0.16);
+  --shadow-pop: 0 24px 60px -24px rgb(20 20 20 / 0.22);
+  --shadow-nav: 0 8px 28px -12px rgb(20 20 20 / 0.18);
+  --shadow-brand: 0 12px 28px -10px rgb(40 190 70 / 0.65);
+  --shadow-brand-hover: 0 16px 32px -10px rgb(40 190 70 / 0.75);
+  --shadow-dark: 0 20px 40px -20px rgb(14 18 14 / 0.6);
+}
+
+/* Градиенты макета */
+@utility bg-brand-gradient {
+  background-image: linear-gradient(135deg, var(--color-brand-light) 0%, var(--color-brand) 100%);
+}
+@utility bg-forest-gradient {
+  background-image: radial-gradient(120% 140% at 100% 0%, #2a6b3a 0%, var(--color-forest) 40%, var(--color-night) 100%);
+}
+@utility bg-page-glow {
+  background-image:
+    radial-gradient(40% 30% at 0% 0%, rgb(40 190 70 / 0.12), transparent),
+    radial-gradient(35% 30% at 100% 100%, rgb(40 190 70 / 0.08), transparent);
+}
+
+/* Фокус по гайду: 2 px белый зазор + 3 px #141414 */
+@utility focus-ring {
+  outline: none;
+  &:focus-visible {
+    box-shadow:
+      0 0 0 2px #fff,
+      0 0 0 5px var(--color-ink);
+  }
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+}
+
+/* Пока открыто модальное окно, страница под ним не прокручивается */
+html:has(dialog[open]) {
+  overflow: hidden;
+}
+
+/* Уважаем системную настройку «уменьшить движение» */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
