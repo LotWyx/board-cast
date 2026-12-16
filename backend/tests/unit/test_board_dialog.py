@@ -389,6 +389,15 @@ def test_flash_rejects_bad_file(monkeypatch, firmware, name, body, status):
     assert upload(name, body).status_code == status
 
 
+def test_flash_rejects_sof_for_other_chip(monkeypatch, firmware):
+    tmp_path, queued = firmware
+    conn = db(monkeypatch, handler=jobs_handler())
+    # плата по умолчанию — Cyclone V; файл собран под Cyclone III
+    r = upload(body=b"SOF\x00Quartus II 13.1\x00EP3C25F324C8\x00top\x00")
+    assert r.status_code == 400 and "Cyclone III" in r.json()["detail"]
+    assert queued == [] and not conn.ran("INSERT INTO jobs") and list(tmp_path.glob("*.sof")) == []
+
+
 def test_job_status(monkeypatch):
     payload = {"filename": "lab1.sof", "flash_ok": True, "log": "Info: ok", "aborted": False}
 

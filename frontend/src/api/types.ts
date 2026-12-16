@@ -8,7 +8,10 @@ export type BoardStatus = 'free' | 'busy' | 'offline' | 'disabled';
 export interface Board {
   id: string;
   name: string;
+  /** Маркировка ПЛИС, например 5CGXFC5C6F27C7 */
   chip: string;
+  /** Семейство ПЛИС («Cyclone V», «Cyclone III»); null — не определено */
+  family: string | null;
   status: BoardStatus;
   /** Когда освободится занятая плата, «чч:мм» */
   freeAt?: string;
@@ -161,6 +164,9 @@ export interface AdminBoard {
   /** Ошибка в hosts.json (повторяется код или адрес агента): плата не используется */
   configError?: string | null;
   agentUrl: string | null;
+  /** Маркировка ПЛИС и её семейство */
+  chip: string;
+  family: string | null;
   /** Проверка связи board-worker проходит */
   available: boolean;
   failedChecks: number;
@@ -188,14 +194,7 @@ export interface AgentCheck {
 }
 
 export type EndReason =
-  | 'released'
-  | 'switched'
-  | 'expired'
-  | 'idle'
-  | 'board_offline'
-  | 'board_disabled'
-  | 'board_deleted'
-  | 'admin';
+  'released' | 'switched' | 'expired' | 'idle' | 'board_offline' | 'board_disabled' | 'board_deleted' | 'admin';
 
 /** Один сеанс работы с платой */
 export interface BoardVisit {
@@ -268,11 +267,11 @@ export interface AdminApi {
   /** Видео с камеры стенда — тот же поток, что у студента, но без сеанса. Возвращает «остановить» */
   openCamera(boardId: number, handlers: CameraHandlers): () => void;
   /** Добавить стенд: сервер привязывает агента по коду с экрана стенда и записывает стенд в hosts.json */
-  addBoard(code: string, url: string, pairCode: string): Promise<AdminBoard>;
+  /** chip — маркировка ПЛИС; пусто — чип по умолчанию на сервере */
+  addBoard(code: string, url: string, pairCode: string, chip?: string): Promise<AdminBoard>;
 
   visits(filter: VisitFilter): Promise<{ items: BoardVisit[]; total: number }>;
   visitStats(filter: VisitFilter): Promise<VisitStats[]>;
-
 }
 
 export class ApiError extends Error {

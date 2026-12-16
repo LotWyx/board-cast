@@ -4,8 +4,8 @@ services:
     restart: unless-stopped
     environment:
       AGENT_TOKEN: ${AGENT_TOKEN:-}
-      # ключ, полученный при привязке к серверу
-      AGENT_TOKEN_FILE: /app/data/agent-token
+      # ключ, полученный при привязке к серверу: data/agent-token (порт 9000) или data/agent-token-<порт>
+      AGENT_DATA_DIR: /app/data
       AGENT_PORT: ${AGENT_PORT:-9000}
       QUARTUS_PGM: ${QUARTUS_PGM:?Укажите путь до quartus_pgm}
       CABLE: ${CABLE:-}

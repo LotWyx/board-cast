@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { pickAnyFree } from './boards';
 import type { Board } from '../api/types';
 
-const b = (id: string, status: Board['status']): Board => ({ id, name: `Стенд ${id}`, chip: 'X', status });
+const b = (id: string, status: Board['status']): Board => ({ id, name: `Стенд ${id}`, chip: 'X', family: null, status });
 
 describe('pickAnyFree', () => {
   it('берёт свободную плату с наименьшим номером', () => {

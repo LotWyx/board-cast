@@ -187,7 +187,12 @@ function StandScreen({ board, loading, session, starting, onStart }: StandScreen
       iconTone="none"
       icon={<TpuMark className="size-16" />}
       title={`${board.name} доступен`}
-      description={<span className="font-mono">{board.chip}</span>}
+      description={
+        <>
+          {board.family && `${board.family} · `}
+          <span className="font-mono">{board.chip}</span>
+        </>
+      }
       action={
         <>
           <Link to="/boards" className={outlineLink}>
@@ -217,7 +222,11 @@ function ActiveStand({ board, session }: { board: Board; session: Session }) {
   const release = async () => {
     await releaseSession(reload);
     setConfirmOpen(false);
-    toast({ tone: 'success', title: `${board.name} освобождён`, description: 'Сеанс завершён. Повторное подключение к этому стенду возможно через 20 минут.' });
+    toast({
+      tone: 'success',
+      title: `${board.name} освобождён`,
+      description: 'Сеанс завершён. Повторное подключение к этому стенду возможно через 20 минут.',
+    });
     navigate('/boards');
   };
 

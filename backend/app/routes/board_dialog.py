@@ -50,6 +50,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 
 from app.celery_app import celery_app
+from app.chips import board_chip, family, sof_mismatch
 from app.db import connect
 from app.deps import CurrentUser, get_current_user
 from app.hosts import (  # noqa: F401
@@ -198,11 +199,17 @@ def all_hosts() -> dict[str, dict]:
 
 
 def ensure_boards(conn, codes) -> None:
-    """Строки boards для плат из hosts.json: в базе от платы хранится только код."""
+    """Строки boards для плат из hosts.json: в базе от платы хранится только код.
+
+    Вставляются только недостающие: INSERT … ON CONFLICT DO NOTHING тратит номер из
+    последовательности board_id даже без вставки, а вызывается при каждом списке плат —
+    новый стенд получал бы номер вроде 788 (номер стенда на сайте — board_id)."""
     codes = list(codes)
     if codes:
         conn.execute(
-            "INSERT INTO boards (board_code) SELECT unnest(%s::text[]) ON CONFLICT (board_code) DO NOTHING",
+            "INSERT INTO boards (board_code) SELECT c FROM unnest(%s::text[]) AS c "
+            "WHERE NOT EXISTS (SELECT 1 FROM boards b WHERE b.board_code = c) "
+            "ON CONFLICT (board_code) DO NOTHING",
             (codes,),
         )
 
@@ -313,7 +320,8 @@ def list_boards(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
     disabled — отключена администратором (видит только администратор).
     """
     hosts = configured_hosts()
-    listed = {code: e["is_enabled"] for code, e in all_hosts().items()}
+    entries = all_hosts()
+    listed = {code: e["is_enabled"] for code, e in entries.items()}
     shown = [code for code, enabled in listed.items() if enabled or user.is_admin]
     with db() as conn:
         ensure_boards(conn, shown)
@@ -347,6 +355,8 @@ def list_boards(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
             "seconds_left": seconds_left if state in ("busy", "mine") else None,
             # через сколько секунд мне можно снова занять эту плату (после своего сеанса)
             "cooldown_seconds": waits.get(board_id),
+            "chip": board_chip(entries.get(code)),
+            "family": family(board_chip(entries.get(code))),
         })
     return result
 
@@ -529,6 +539,7 @@ def get_target(session_id: SessionIdHeader = None, user: CurrentUser = Depends(g
         "board_code": board_code,
         "url": host["board_url"].rstrip("/"),
         "token": host["board_token"],
+        "chip": board_chip(host),
     }
 
 
@@ -634,6 +645,9 @@ async def create_job(request: Request, user: CurrentUser = Depends(get_current_u
             raise HTTPException(400, "Файл не содержит данных.")
         if len(content) > MAX_FILE_SIZE:
             raise HTTPException(413, "Размер файла превышает 50 МБ.")
+        mismatch = sof_mismatch(content, board_chip(target))
+        if mismatch:
+            raise HTTPException(400, mismatch)
     finally:
         await form.close()   # удаляет временные файлы загрузки
 

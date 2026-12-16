@@ -24,5 +24,5 @@ yarn-error.log*
 pnpm-debug.log*
 
 # ключ агента, полученный при привязке к серверу
-integration_FGPA/agent-token
+integration_FGPA/agent-token*
 integration_FGPA/data/

@@ -26,9 +26,8 @@ import {
   type SessionTiming,
   type User,
 } from './types';
+import { chipFamily, DEFAULT_CHIP } from '../lib/chips';
 
-/** Модель ПЛИС на всех стендах — в лаборатории один тип плат (Cyclone V GX Starter Kit) */
-const CHIP = '5CGXFC5C6F27C7';
 /** Как часто страница стенда проверяет связь со стендом, мс */
 const HEALTH_POLL_MS = 10_000;
 /** Подписки «сообщить, когда освободится» */
@@ -49,6 +48,9 @@ export interface BoardOut {
   seconds_left: number | null;
   /** через сколько секунд мне можно снова занять плату (после своего сеанса) */
   cooldown_seconds?: number | null;
+  /** маркировка ПЛИС и её семейство (старый сервер их не присылает) */
+  chip?: string;
+  family?: string | null;
 }
 
 export const uiId = (boardId: number) => String(boardId).padStart(2, '0');
@@ -57,7 +59,15 @@ export const uiId = (boardId: number) => String(boardId).padStart(2, '0');
 export function toBoard(b: BoardOut, now = Date.now()): Board {
   const id = uiId(b.board_id);
   const status = { free: 'free', busy: 'busy', mine: 'busy', unavailable: 'offline', disabled: 'disabled' } as const;
-  const board: Board = { id, name: `Стенд ${id}`, chip: CHIP, status: status[b.status], mine: b.status === 'mine' };
+  const chip = b.chip ?? DEFAULT_CHIP;
+  const board: Board = {
+    id,
+    name: `Стенд ${id}`,
+    chip,
+    family: b.family ?? chipFamily(chip),
+    status: status[b.status],
+    mine: b.status === 'mine',
+  };
   if ((b.status === 'busy' || b.status === 'mine') && b.seconds_left !== null) {
     board.freeAt = new Date(now + b.seconds_left * 1000).toLocaleTimeString('ru-RU', {
       hour: '2-digit',

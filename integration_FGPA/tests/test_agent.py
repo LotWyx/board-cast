@@ -3,6 +3,7 @@
 Запуск из integration_FGPA: python -m pytest tests
 """
 import json
+import os
 import re
 import stat
 import sys
@@ -26,6 +27,9 @@ echo "Info: Running Quartus Prime Programmer"
 if grep -q FAIL "$f"; then echo "Error (209053): Unexpected JTAG ID code"; exit 2; fi
 echo "Info (209011): Successfully performed operation(s)"
 """
+
+# два USB-Blaster на одном компьютере
+TWO_CABLES = FAKE_PGM.replace('echo "1) USB-Blaster [USB-0]"', 'printf "1) USB-Blaster [1-1]\\n2) USB-Blaster [1-2]\\n"')
 
 
 def executable(path: Path, text: str) -> Path:
@@ -160,6 +164,29 @@ def test_flash_success(client):
 def test_flash_failure(client):
     r = upload(client, content=b"FAIL")
     assert r.status_code == 500 and r.json()["ok"] is False
+
+
+def test_flash_refuses_when_several_cables(client, tmp_path, monkeypatch):
+    # два USB-Blaster и CABLE не задан — неизвестно, какая плата этого агента
+    monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "two_pgm", TWO_CABLES)))
+    monkeypatch.setattr(main, "CABLE", "")
+    r = upload(client)
+    assert r.status_code == 503 and "CABLE" in r.json()["output"] and "[1-2]" in r.json()["output"]
+
+
+@pytest.mark.parametrize("cable,ok,says", [
+    ("", False, "несколько программаторов"),      # кабелей два, CABLE не задан — неизвестно, какой наш
+    ("USB-Blaster [1-2]", True, None),
+    ("2", True, None),                             # номер из quartus_pgm -l тоже годится
+    ("USB-Blaster [9-9]", False, "не подключён"),  # плату с этим кабелем отключили
+])
+def test_check_requires_own_cable(client, tmp_path, monkeypatch, cable, ok, says):
+    monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "two_pgm", TWO_CABLES)))
+    monkeypatch.setattr(main, "CABLE", cable)
+    body = client.get("/check", headers=AUTH).json()
+    assert body["ok"] is ok
+    if says:
+        assert says in body["output"]
 
 
 def test_stream_sends_lines_then_result(client):
@@ -411,3 +438,16 @@ def test_pty_child_keeping_terminal_does_not_hang(tmp_path, monkeypatch):
     t0 = time.monotonic()
     code, out, _ = main.run_streaming([str(pgm)], tmp_path, lambda line: None, 10)
     assert code == 0 and out == "done" and time.monotonic() - t0 < 2
+
+
+@pytest.mark.parametrize("port,name", [("9000", "agent-token"), ("9001", "agent-token-9001")])
+def test_token_file_per_port(tmp_path, port, name):
+    """У каждого агента на компьютере свой файл ключа — по порту."""
+    import subprocess
+    env = {**os.environ, "AGENT_PORT": port, "AGENT_DATA_DIR": str(tmp_path)}
+    env.pop("AGENT_TOKEN_FILE", None)
+    out = subprocess.run(
+        [sys.executable, "-c", "import main; print(main.AGENT_TOKEN_FILE)"],
+        cwd=Path(main.__file__).parent, env=env, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert Path(out) == tmp_path / name

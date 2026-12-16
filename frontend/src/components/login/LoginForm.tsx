@@ -100,7 +100,8 @@ export function LoginForm({ onSuccess }: LoginFormProps) {
           fullWidth
           disabled={pending}
           leftIcon={pending ? <Loader2 className="size-5 animate-spin" /> : undefined}
-          className="mt-2 min-h-16 text-lg font-bold text-ink"
+          // главная кнопка страницы — градиент заметнее, чем у обычных зелёных кнопок
+          className="mt-2 min-h-16 bg-[linear-gradient(135deg,#5ee38a_0%,#2fc653_45%,#1a9435_100%)] text-lg font-bold text-ink"
         >
           {pending ? 'Входим…' : 'Вход'}
         </Button>

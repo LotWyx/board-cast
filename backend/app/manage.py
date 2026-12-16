@@ -3,7 +3,7 @@
     python -m app.manage create-user <почта ТПУ> [--admin] [--name "Фамилия Имя Отчество"]
     python -m app.manage set-role <почта> student|admin
     python -m app.manage list-users
-    python -m app.manage add-board <код> <адрес агента> <код привязки>   # код — с экрана стенда
+    python -m app.manage add-board <код> <адрес агента> <код привязки> [--chip EP3C25F324C8]
     python -m app.manage list-boards   # платы из hosts.json и ошибки в нём
 
 Регистрации на сайте нет: учётные записи заводит администратор сервера. Почта (@tpu.ru,
@@ -87,11 +87,12 @@ def list_users() -> int:
     return 0
 
 
-def add_board(code: str, url: str, pair_code: str) -> int:
+def add_board(code: str, url: str, pair_code: str, chip: str | None = None) -> int:
     """Привязывает агента по коду с экрана стенда и добавляет плату в hosts.json."""
     import re
 
     from app import hosts
+    from app.chips import DEFAULT_CHIP, normalize_chip
     from app.pairing import PairError, normalize_code, pair_agent
 
     url = url.strip().rstrip("/")
@@ -103,6 +104,7 @@ def add_board(code: str, url: str, pair_code: str) -> int:
         return 1
     try:
         pair_code = normalize_code(pair_code)
+        chip = normalize_chip(chip) if chip else DEFAULT_CHIP
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
@@ -119,14 +121,15 @@ def add_board(code: str, url: str, pair_code: str) -> int:
         except PairError as e:
             print(e.message, file=sys.stderr)
             return 1
-        data[code] = {"url": url, "token": token, "enabled": True}
-    print(f"Плата {code} добавлена, агент привязан.")
+        data[code] = {"url": url, "token": token, "enabled": True, "chip": chip}
+    print(f"Плата {code} ({chip}) добавлена, агент привязан.")
     return 0
 
 
 def list_boards() -> int:
-    """Платы из hosts.json: код, адрес, включена ли; ошибки — в stderr."""
+    """Платы из hosts.json: код, адрес, чип, включена ли; ошибки — в stderr."""
     from app import hosts
+    from app.chips import board_chip
 
     try:
         data = hosts.read()
@@ -134,7 +137,7 @@ def list_boards() -> int:
         print(f"Нет файла {hosts.HOSTS_FILE}", file=sys.stderr)
         return 1
     for code, e in sorted(data.boards.items()):
-        print(f"{code:16} {e['board_url']:40} {'включена' if e['is_enabled'] else 'отключена'}")
+        print(f"{code:16} {e['board_url']:40} {board_chip(e):16} {'включена' if e['is_enabled'] else 'отключена'}")
     for code, reason in sorted(data.errors.items()):
         print(f"Ошибка: {code} не используется — {reason}", file=sys.stderr)
     return 1 if data.errors else 0
@@ -156,6 +159,7 @@ def main(argv=None) -> int:
     p.add_argument("code", help="код платы, например board-7")
     p.add_argument("url", help="адрес агента, например http://10.0.0.17:9000")
     p.add_argument("pair_code", help="код привязки, который агент показывает на компьютере стенда")
+    p.add_argument("--chip", help="маркировка ПЛИС из Quartus (по умолчанию BOARD_DEFAULT_CHIP)")
     sub.add_parser("list-boards", help="платы из hosts.json и ошибки в нём")
     args = parser.parse_args(argv)
     if args.command == "set-role":
@@ -163,7 +167,7 @@ def main(argv=None) -> int:
     if args.command == "create-user":
         return create_user(args.login, "admin" if args.admin else "student", args.name, args.password_stdin)
     if args.command == "add-board":
-        return add_board(args.code, args.url, args.pair_code)
+        return add_board(args.code, args.url, args.pair_code, args.chip)
     if args.command == "list-boards":
         return list_boards()
     return list_users()

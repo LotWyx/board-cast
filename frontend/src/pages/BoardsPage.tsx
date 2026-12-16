@@ -15,6 +15,8 @@ import { AdminBoardsProvider } from '../hooks/useAdminBoards';
 import { BoardsBulkMenu } from '../components/admin/BoardDetails';
 
 type Filter = 'all' | 'free' | 'disabled';
+/** Значение фильтра «все типы плат» */
+const ALL_FAMILIES = '*';
 
 const grid = 'grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 xl:grid-cols-4';
 
@@ -35,26 +37,36 @@ function BoardsList({ admin }: { admin: boolean }) {
   const { session, user } = useSession();
   const { start, startingId, switchDialog } = useStartSession();
   const [filter, setFilter] = useState<Filter>('all');
+  // семейства ПЛИС: если плат разных типов несколько — фильтр по типу и подпись на карточке
+  const families = useMemo(
+    () => [...new Set(boards.map((b) => b.family ?? b.chip))].sort((a, b) => a.localeCompare(b, 'ru')),
+    [boards],
+  );
+  const [family, setFamily] = useState<string>(ALL_FAMILIES);
+  const mixed = families.length > 1;
+  // выбранный тип мог пропасть из списка (стенд удалили) — тогда показываем все
+  const shownFamily = mixed && families.includes(family) ? family : ALL_FAMILIES;
 
   // одна общая сетка по порядку номеров; свой стенд — первым
   const shown = useMemo(() => {
     const mineId = session?.boardId;
-    const list = boards.filter((b) =>
-      filter === 'all'
-        ? true
-        : filter === 'disabled'
-          ? b.status === 'disabled'
-          : (b.status === 'free' && !b.cooldownUntil) || b.id === mineId,
+    const list = boards.filter(
+      (b) =>
+        (shownFamily === ALL_FAMILIES || (b.family ?? b.chip) === shownFamily) &&
+        (filter === 'all'
+          ? true
+          : filter === 'disabled'
+            ? b.status === 'disabled'
+            : (b.status === 'free' && !b.cooldownUntil) || b.id === mineId),
     );
     return [...list.filter((b) => b.id === mineId), ...list.filter((b) => b.id !== mineId)];
-  }, [boards, filter, session]);
+  }, [boards, filter, session, shownFamily]);
 
   // ближайшее освобождение среди занятых (время в формате «чч:мм» сравнивается как строка)
-  const nearest =
-    boards
-      .filter((b) => b.status === 'busy' && b.freeAt)
-      .map((b) => b.freeAt!)
-      .sort()[0];
+  const nearest = boards
+    .filter((b) => b.status === 'busy' && b.freeAt)
+    .map((b) => b.freeAt!)
+    .sort()[0];
   // свои недавние стенды: занять снова можно с указанного времени
   const nearestCooldown = boards
     .filter((b) => b.status === 'free' && b.cooldownUntil)
@@ -81,6 +93,7 @@ function BoardsList({ admin }: { admin: boolean }) {
         switching={session !== null && board.id !== session.boardId}
         starting={startingId === board.id}
         onStart={start}
+        showFamily={mixed}
       />
     </li>
   );
@@ -99,6 +112,15 @@ function BoardsList({ admin }: { admin: boolean }) {
           </div>
         )}
       </div>
+      {mixed && (
+        <SegmentedTabs
+          label="Тип платы"
+          options={[{ value: ALL_FAMILIES, label: 'Все платы' }, ...families.map((f) => ({ value: f, label: f }))]}
+          value={shownFamily}
+          onChange={setFamily}
+          className="mt-4 w-full sm:w-fit"
+        />
+      )}
       {!loading && <Tour id="boards" user={user?.login ?? ''} steps={BOARDS_TOUR} />}
 
       {error ? (
@@ -152,7 +174,13 @@ function BoardsList({ admin }: { admin: boolean }) {
           }
           action={
             boards.length ? (
-              <Button variant="outline" onClick={() => setFilter('all')}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setFilter('all');
+                  setFamily(ALL_FAMILIES);
+                }}
+              >
                 Показать все
               </Button>
             ) : undefined

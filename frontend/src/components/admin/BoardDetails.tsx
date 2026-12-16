@@ -242,6 +242,9 @@ export function BoardControls({ board, onClose }: { board: AdminBoard; onClose: 
           {/* код и связь в одну строку; связь — спокойной плашкой, как статус на карточке */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="rounded-full bg-surface px-3 py-1 text-sm font-semibold text-ink">{board.code}</span>
+            <span title={board.chip} className="rounded-full bg-surface px-3 py-1 text-sm font-semibold text-muted">
+              {board.family ?? board.chip}
+            </span>
             <span
               title={stateHint}
               className={cn(

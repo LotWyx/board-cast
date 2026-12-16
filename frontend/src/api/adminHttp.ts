@@ -1,4 +1,5 @@
 /** Панель администратора поверх /admin/* бэкенда (backend/app/routes/admin.py). */
+import { chipFamily, DEFAULT_CHIP } from '../lib/chips';
 import { toEmail } from '../lib/email';
 import { HttpError, request } from './client';
 import { streamVideo } from './video';
@@ -32,6 +33,8 @@ interface AdminBoardOut {
   configured: boolean;
   config_error?: string | null;
   agent_url: string | null;
+  chip?: string;
+  family?: string | null;
   failed_checks: number;
   last_checked_at: string | null;
   session: {
@@ -55,6 +58,8 @@ export function toAdminBoard(b: AdminBoardOut): AdminBoard {
     configured: b.configured,
     configError: b.config_error ?? null,
     agentUrl: b.agent_url,
+    chip: b.chip ?? DEFAULT_CHIP,
+    family: b.family ?? chipFamily(b.chip ?? DEFAULT_CHIP),
     available: b.is_available,
     failedChecks: b.failed_checks,
     lastCheckedAt: b.last_checked_at,
@@ -189,11 +194,11 @@ export const httpAdmin: AdminApi = {
 
   openCamera: (boardId, handlers) => streamVideo(`/admin/boards/${boardId}/video`, () => ({}), handlers),
 
-  async addBoard(code, url, pairCode) {
+  async addBoard(code, url, pairCode, chip) {
     return toAdminBoard(
       await call<AdminBoardOut>('/admin/boards', {
         method: 'POST',
-        json: { board_code: code, board_url: url, pair_code: pairCode },
+        json: { board_code: code, board_url: url, pair_code: pairCode, chip: chip || null },
       }),
     );
   },

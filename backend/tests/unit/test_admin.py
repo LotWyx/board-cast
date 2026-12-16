@@ -260,6 +260,21 @@ def _pairing_agent(monkeypatch, status=200, output="Стенд привязан"
 NEW_BOARD = {"board_code": "board-3", "board_url": "http://10.0.0.13:9000/", "pair_code": "482 913"}
 
 
+def test_add_board_saves_chip(monkeypatch):
+    conn = db(monkeypatch, handler=_added_handler)
+    _pairing_agent(monkeypatch)
+    r = client.post("/admin/boards", headers=BEARER, json={**NEW_BOARD, "chip": " ep3c25f324c8 "})
+    assert r.status_code == 201
+    assert hosts_on_disk(conn.hosts_file)["board-3"]["chip"] == "EP3C25F324C8"
+
+
+def test_add_board_rejects_bad_chip(monkeypatch):
+    db(monkeypatch, handler=_added_handler)
+    seen = _pairing_agent(monkeypatch)
+    r = client.post("/admin/boards", headers=BEARER, json={**NEW_BOARD, "chip": "Cyclone III"})
+    assert r.status_code == 422 and seen == []
+
+
 def test_add_board_pairs_agent(monkeypatch):
     conn = db(monkeypatch, handler=_added_handler)
     seen = _pairing_agent(monkeypatch)
@@ -269,7 +284,8 @@ def test_add_board_pairs_agent(monkeypatch):
     [(url, sent)] = seen
     assert url == "http://10.0.0.13:9000/pair" and sent["code"] == "482913" and len(sent["token"]) >= 40
     saved = hosts_on_disk(conn.hosts_file)["board-3"]
-    assert saved == {"url": "http://10.0.0.13:9000", "token": sent["token"], "enabled": True}
+    # модель не указана — чип по умолчанию, записывается явно
+    assert saved == {"url": "http://10.0.0.13:9000", "token": sent["token"], "enabled": True, "chip": "5CGXFC5C6F27C7"}
     assert conn.ran("INSERT INTO boards (board_code)")[0][1] == (["board-3"],)
     assert oct(conn.hosts_file.stat().st_mode & 0o777) == "0o600"  # в файле ключи агентов
 

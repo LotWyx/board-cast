@@ -1,6 +1,7 @@
 /** Панель администратора на моках (VITE_API=mock, почта admin). Данные живут до перезагрузки. */
 import { VIDEO_LEVELS } from '../lib/videoQuality';
 import { ApiError, type Account, type AdminApi, type AdminBoard, type BoardVisit, type VisitStats } from './types';
+import { chipFamily, DEFAULT_CHIP } from '../lib/chips';
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -51,6 +52,8 @@ let boards: AdminBoard[] = Array.from({ length: 6 }, (_, i): AdminBoard => {
     configError: null,
     enabled: i !== 4,
     agentUrl: i !== 5 ? `http://10.0.0.${11 + i}:9000` : null,
+    chip: i === 4 ? 'EP3C25F324C8' : DEFAULT_CHIP,
+    family: i === 4 ? 'Cyclone III' : 'Cyclone V',
     available: i !== 3 && i !== 5,
     failedChecks: i === 3 ? 3 : 0,
     lastCheckedAt: minutesAgo(0.5),
@@ -225,7 +228,7 @@ export const mockAdmin: AdminApi = {
     return () => window.clearTimeout(timer);
   },
 
-  async addBoard(code, url, pairCode) {
+  async addBoard(code, url, pairCode, chip) {
     await delay(400);
     // в моке код 000000 — «неверный», любой другой агент принимает
     if (pairCode.replace(/\D/g, '') === '000000') throw new ApiError('invalid', 'Неверный код привязки.');
@@ -242,6 +245,8 @@ export const mockAdmin: AdminApi = {
       configError: null,
       enabled: true,
       agentUrl: url.replace(/\/+$/, ''),
+      chip: chip || DEFAULT_CHIP,
+      family: chipFamily(chip || DEFAULT_CHIP),
       available: false,
       failedChecks: 0,
       lastCheckedAt: null,

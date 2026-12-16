@@ -3,13 +3,32 @@ import type { AdminBoard } from '../api';
 import { ago, boardState, formatSpan, periodStart, toCsv } from './admin';
 
 const board = (patch: Partial<AdminBoard> = {}): AdminBoard => ({
-  id: 1, uiId: '01', code: 'board-1', configured: true, enabled: true, agentUrl: 'http://a', available: true,
-  failedChecks: 0, lastCheckedAt: null, session: null, flash: null, ...patch,
+  id: 1,
+  uiId: '01',
+  code: 'board-1',
+  configured: true,
+  enabled: true,
+  agentUrl: 'http://a',
+  chip: 'X',
+  family: null,
+  available: true,
+  failedChecks: 0,
+  lastCheckedAt: null,
+  session: null,
+  flash: null,
+  ...patch,
 });
 
 describe('boardState', () => {
   it('отключение и конфигурация важнее связи, занятость — только у доступной платы', () => {
-    const session = { id: 1, user: { id: 1, login: 's', fullName: '' }, startedAt: '', lastActivityAt: '', endsAt: '', expiresAt: '' };
+    const session = {
+      id: 1,
+      user: { id: 1, login: 's', fullName: '' },
+      startedAt: '',
+      lastActivityAt: '',
+      endsAt: '',
+      expiresAt: '',
+    };
     expect(boardState(board())).toBe('free');
     expect(boardState(board({ session }))).toBe('busy');
     expect(boardState(board({ available: false }))).toBe('offline');
@@ -41,6 +60,14 @@ describe('форматирование', () => {
   });
 
   it('CSV для Excel: BOM, «;», кавычки', () => {
-    expect(toCsv(['a', 'b'], [['x;y', 'say "hi"'], [null, 3]])).toBe('﻿a;b\r\n"x;y";"say ""hi"""\r\n;3\r\n');
+    expect(
+      toCsv(
+        ['a', 'b'],
+        [
+          ['x;y', 'say "hi"'],
+          [null, 3],
+        ],
+      ),
+    ).toBe('﻿a;b\r\n"x;y";"say ""hi"""\r\n;3\r\n');
   });
 });

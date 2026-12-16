@@ -2,10 +2,10 @@
 
 Формат — объект «код платы → настройки»:
 
-    {"board-1": {"url": "http://10.0.0.11:9000", "token": "…", "enabled": true}}
+    {"board-1": {"url": "http://10.0.0.11:9000", "token": "…", "enabled": true, "chip": "5CGXFC5C6F27C7"}}
 
 url и token — адрес агента на компьютере стенда и его ключ (AGENT_TOKEN агента),
-enabled — видят ли плату студенты. От платы в базе хранится только код (boards.board_code):
+enabled — видят ли плату студенты, chip — маркировка ПЛИС (необязательно, см. app/chips.py). От платы в базе хранится только код (boards.board_code):
 он связывает файл с сеансами и журналом; строка в boards создаётся сама (ensure_boards).
 
 Файл меняют и сайт (администратор добавляет, включает и отключает платы), и человек руками,
@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from app.chips import CHIP_RE
+
 log = logging.getLogger(__name__)
 
 HOSTS_FILE = Path(os.environ.get("HOSTS_FILE", "hosts.json"))
@@ -48,12 +50,15 @@ def agent_address(url: str) -> str:
 
 def host_conflicts(entries: list[dict]) -> dict[str, str]:
     """Ошибки в hosts.json: код платы → причина. Повторяющийся код или один адрес агента
-    у разных плат: иначе два студента прошивали бы одну физическую плату."""
+    у разных плат (иначе два студента прошивали бы одну физическую плату), непонятная модель ПЛИС."""
     codes = Counter(e["board_code"] for e in entries)
     by_address: dict[str, list[str]] = {}
     for e in entries:
         by_address.setdefault(agent_address(e["board_url"]), []).append(e["board_code"])
     errors = {code: "Код платы повторяется в hosts.json" for code, n in codes.items() if n > 1}
+    for e in entries:
+        if e.get("chip") and not CHIP_RE.match(e["chip"]):
+            errors.setdefault(e["board_code"], f"Непонятная модель ПЛИС «{e['chip']}» — нужна маркировка чипа из Quartus")
     for same in by_address.values():
         if len(same) > 1:
             for code in same:
@@ -75,6 +80,7 @@ def _entries(text: str) -> list[dict]:
                 "board_url": item["board_url"],
                 "board_token": item.get("board_token") or "",
                 "is_enabled": item.get("is_enabled", True) is not False,
+                "chip": _chip(item.get("chip")),
             }
             for item in items
         ]
@@ -86,14 +92,22 @@ def _entries(text: str) -> list[dict]:
                 "board_url": dict(value)["url"],
                 "board_token": dict(value).get("token") or "",
                 "is_enabled": dict(value).get("enabled", True) is not False,
+                "chip": _chip(dict(value).get("chip")),
             }
             for code, value in raw
         ]
     raise ValueError("hosts.json: ожидается объект «код платы → настройки»")
 
 
+def _chip(value) -> str | None:
+    """Маркировка ПЛИС из файла; пусто — чип по умолчанию. Неверную отмечает host_conflicts."""
+    if value in (None, ""):
+        return None
+    return str(value).strip().upper()
+
+
 class Hosts(NamedTuple):
-    #: все платы из файла (и с ошибками), код → {board_code, board_url, board_token, is_enabled}
+    #: все платы из файла (и с ошибками), код → {board_code, board_url, board_token, is_enabled, chip}
     boards: dict[str, dict]
     #: платы с ошибками: код → причина; такие платы не используются
     errors: dict[str, str]
@@ -150,7 +164,7 @@ _write_lock = threading.Lock()
 
 @contextmanager
 def editing() -> Iterator[dict[str, dict]]:
-    """Изменить hosts.json: отдаёт словарь «код → {url, token, enabled}», после блока пишет его.
+    """Изменить hosts.json: отдаёт словарь «код → {url, token, enabled[, chip]}», после блока пишет его.
     Блокировка — от одновременной записи из нескольких процессов; запись атомарная
     (временный файл и переименование), права 600 — в файле токены."""
     lock_path = HOSTS_FILE.with_name(HOSTS_FILE.name + ".lock")
@@ -162,7 +176,10 @@ def editing() -> Iterator[dict[str, dict]]:
             except FileNotFoundError:
                 entries = []
             data = {
-                e["board_code"]: {"url": e["board_url"], "token": e["board_token"], "enabled": e["is_enabled"]}
+                e["board_code"]: {
+                    "url": e["board_url"], "token": e["board_token"], "enabled": e["is_enabled"],
+                    **({"chip": e["chip"]} if e["chip"] else {}),
+                }
                 for e in entries
             }
             yield data

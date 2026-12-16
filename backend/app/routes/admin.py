@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app import hosts as hosts_file
+from app.chips import DEFAULT_CHIP, board_chip, family, normalize_chip
 from app.deps import CurrentUser, require_admin
 from app.emails import search_login
 from app.pairing import PairError, normalize_code, pair_agent
@@ -107,6 +108,8 @@ def _boards(conn, board_id: int | None = None) -> list[dict]:
             # повторяющийся код или адрес агента в hosts.json — плата не используется
             "config_error": errors.get(r[1]),
             "agent_url": entry["board_url"] if entry else None,
+            "chip": board_chip(entry),
+            "family": family(board_chip(entry)),
             "failed_checks": r[3],
             "last_checked_at": r[4],
             "session": session,
@@ -231,6 +234,13 @@ class BoardCreate(BaseModel):
     board_code: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     board_url: str = Field(min_length=8, max_length=200)
     pair_code: str = Field(min_length=6, max_length=16)
+    #: маркировка ПЛИС; пусто — чип по умолчанию (BOARD_DEFAULT_CHIP)
+    chip: str | None = Field(default=None, max_length=32)
+
+    @field_validator("chip")
+    @classmethod
+    def _chip(cls, chip: str | None) -> str | None:
+        return normalize_chip(chip) if chip and chip.strip() else None
 
     @field_validator("pair_code")
     @classmethod
@@ -265,7 +275,7 @@ def add_board(data: BoardCreate, admin: CurrentUser = Depends(require_admin)) ->
             token = pair_agent(data.board_url, data.pair_code)
         except PairError as e:
             raise HTTPException(e.status, e.message) from None
-        hosts[data.board_code] = {"url": data.board_url, "token": token, "enabled": True}
+        hosts[data.board_code] = {"url": data.board_url, "token": token, "enabled": True, "chip": data.chip or DEFAULT_CHIP}
 
     _write_hosts(change)
     log.info("Администратор %s добавил плату %s (%s)", admin.user_id, data.board_code, data.board_url)

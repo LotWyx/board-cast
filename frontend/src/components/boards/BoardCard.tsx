@@ -23,6 +23,8 @@ interface BoardCardProps {
   switching: boolean;
   starting: boolean;
   onStart: (board: Board) => void;
+  /** Показать семейство ПЛИС — когда в лаборатории платы разных типов */
+  showFamily?: boolean;
 }
 
 /**
@@ -50,7 +52,7 @@ const ctaBase =
 const ctaIcon =
   'inline-flex size-9 shrink-0 items-center justify-center rounded-full transition-transform duration-200 group-hover/btn:translate-x-0.5 sm:size-11';
 
-export function BoardCard({ board, mine, switching, starting, onStart }: BoardCardProps) {
+export function BoardCard({ board, mine, switching, starting, onStart, showFamily = false }: BoardCardProps) {
   const visual = mine ? 'mine' : board.status;
   const isAdmin = useSession().user?.role === 'admin';
   // открытое меню должно быть поверх соседних карточек
@@ -94,9 +96,14 @@ export function BoardCard({ board, mine, switching, starting, onStart }: BoardCa
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col gap-2 pr-1 sm:gap-4 sm:px-4 sm:pb-4 sm:pt-4">
-        {/* модель ПЛИС у всех стендов одна — она указана в подзаголовке списка и на странице стенда */}
+        {/* семейство ПЛИС — только если платы в лаборатории разные; чип целиком — на странице стенда */}
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <h2 className="text-xl font-bold leading-7 tracking-[-0.02em] sm:text-[26px] sm:leading-8">{board.name}</h2>
+          {showFamily && board.family && (
+            <span title={board.chip} className="text-[15px] font-medium text-muted sm:order-last sm:basis-full sm:-mt-1">
+              {board.family}
+            </span>
+          )}
           <StatusBadge
             kind={visual}
             // на белой карточке белый значок теряется — даём ему серую подложку

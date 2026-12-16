@@ -1,3 +1,4 @@
 {
-  "board-1": {"url": "http://192.168.1.50:9000", "token": "", "enabled": true}
+  "board-1": {"url": "http://192.168.1.50:9000", "token": "", "enabled": true, "chip": "5CGXFC5C6F27C7"},
+  "board-2": {"url": "http://192.168.1.50:9001", "token": "", "enabled": true, "chip": "EP3C25F324C8"}
 }

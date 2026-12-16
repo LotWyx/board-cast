@@ -25,6 +25,7 @@ import {
   type SessionTiming,
   type User,
 } from './types';
+import { chipFamily, DEFAULT_CHIP } from '../lib/chips';
 
 const DEMO_KEY = 'boardcast.demo';
 const RECENT_KEY = 'boardcast.recentFirmware';
@@ -69,7 +70,9 @@ const demo = readDemo();
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Модель ПЛИС на всех стендах — в лаборатории один тип плат (Cyclone V GX Starter Kit) */
-const CHIP = '5CGXFC5C6F27C7';
+const CHIP = DEFAULT_CHIP;
+/** В демо часть стендов — комплект Nios II на Cyclone III */
+const CYCLONE3 = new Set(['05', '09', '13']);
 
 /** Статусы 20 стендов: f — свободна, b — занята (с временем освобождения), o — не в сети,
  * d — отключена администратором (видит только администратор) */
@@ -98,14 +101,21 @@ const LAYOUT: Array<'f' | ['b', string] | 'o' | 'd'> = [
 
 const boards: Board[] = LAYOUT.map((slot, i) => {
   const id = String(i + 1).padStart(2, '0');
-  const base = { id, name: `Стенд ${id}`, chip: CHIP };
+  const chip = CYCLONE3.has(id) ? 'EP3C25F324C8' : CHIP;
+  const base = { id, name: `Стенд ${id}`, chip, family: chipFamily(chip) };
   if (slot === 'f') return { ...base, status: 'free' };
   if (slot === 'o') return { ...base, status: 'offline' };
   if (slot === 'd') return { ...base, status: 'disabled' };
   return { ...base, status: 'busy', freeAt: slot[1] };
 });
 
-let mockUser: User = { login: 'student@tpu.ru', name: 'student', initials: 'ST', role: 'student', fullName: '' };
+let mockUser: User = {
+  login: 'student@tpu.ru',
+  name: 'Иванов И. И.',
+  initials: 'ИИ',
+  role: 'student',
+  fullName: 'Иванов Иван Иванович',
+};
 
 /** Сеанс текущего пользователя — «другие студенты» его плату не трогают */
 let mine: { boardId: string; startedAt: number; lastActivity: number } | null = null;

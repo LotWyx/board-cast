@@ -8,6 +8,10 @@
 его на сайте («Добавить стенд»), сервер передаёт агенту новый ключ (POST /pair), агент
 сохраняет его в файл. Привязать заново: python main.py --unpair (удаляет ключ).
 
+Несколько плат на одном компьютере — по агенту на плату: у каждого свой AGENT_PORT,
+CABLE (кабель USB-Blaster), камера и QUARTUS_PGM. Ключ у каждого свой: agent-token,
+а у агентов не на порту 9000 — agent-token-<порт> (в той же папке AGENT_DATA_DIR).
+
 Камера (OpenCV) включается, пока к плате кто-то подключён (backend шлёт /camera/start
 и /camera/stop) или пока кадры запрашивают (/video, /snapshot), и выключается
 через CAMERA_IDLE_SECONDS после этого. Видео — MJPEG-поток /video; разрешение, качество
@@ -39,14 +43,20 @@ try:
 except ImportError:
     cv2 = None
 
+DEFAULT_PORT = 9000
+PORT = int(os.environ.get("AGENT_PORT", str(DEFAULT_PORT)))
 # Ключ, которым backend подписывает запросы. Задан в AGENT_TOKEN — привязка по коду выключена.
-AGENT_TOKEN_FILE = Path(os.environ.get("AGENT_TOKEN_FILE") or Path(__file__).with_name("agent-token"))
+# Файл ключа свой у каждого агента на компьютере: agent-token (порт 9000), agent-token-9001 и т. д.
+AGENT_DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR") or Path(__file__).parent)
+AGENT_TOKEN_FILE = Path(
+    os.environ.get("AGENT_TOKEN_FILE")
+    or AGENT_DATA_DIR / ("agent-token" if PORT == DEFAULT_PORT else f"agent-token-{PORT}")
+)
 AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip() or None
 PAIR_ATTEMPTS = 5          # неверных кодов подряд — и код меняется
 PAIR_FAIL_DELAY = 1.0      # пауза после неверного кода: перебор миллиона кодов займёт недели
 QUARTUS = os.environ.get("QUARTUS_PGM", r"D:\quartus\bin64\quartus_pgm.exe")
 CABLE = os.environ.get("CABLE", "")
-PORT = int(os.environ.get("AGENT_PORT", "9000"))
 MAX_SIZE = 50 * 1024 * 1024
 TIMEOUT = 120
 # Камера: номер (0 — первая, 1 — вторая) или путь к устройству (/dev/video0). off — камеры нет.
@@ -303,7 +313,7 @@ def load_token() -> None:
         except FileNotFoundError:
             AGENT_TOKEN = None
     if AGENT_TOKEN:
-        print("Стенд привязан к серверу.", flush=True)
+        print(f"Стенд привязан к серверу (порт {PORT}).", flush=True)
     else:
         new_pair_code()
 
@@ -313,7 +323,8 @@ def new_pair_code() -> None:
     pair_code = f"{secrets.randbelow(10**6):06d}"
     pair_failures = 0
     print(f"\n  Код привязки стенда: {pair_code[:3]} {pair_code[3:]}\n"
-          f"  Введите его на сайте: Стенды → ⋯ → Добавить стенд.\n", flush=True)
+          f"  Введите его на сайте: Стенды → ⋯ → Добавить стенд (адрес агента — порт {PORT}).\n"
+          f"  Ключ будет сохранён в {AGENT_TOKEN_FILE}\n", flush=True)
 
 
 def save_token(token: str) -> None:
@@ -523,6 +534,21 @@ def get_cables():
     return re.findall(r"^\s*\d+\)\s+(.+?)\s*$", out, flags=re.M), out
 
 
+def cable_problem(cables: list[str]) -> str | None:
+    """Почему этим агентом нельзя прошивать; None — можно. Кабель задан в CABLE (имя или номер
+    из quartus_pgm -l) — он должен быть подключён; не задан — программатор должен быть один,
+    иначе агент прошил бы чужую плату."""
+    if not cables:
+        return "Программатор не найден"
+    if CABLE:
+        if CABLE in cables or (CABLE.isdigit() and 1 <= int(CABLE) <= len(cables)):
+            return None
+        return f"Кабель «{CABLE}» из CABLE не подключён. Подключены:\n" + "\n".join(cables)
+    if len(cables) > 1:
+        return "Подключено несколько программаторов — укажите нужный в CABLE агента:\n" + "\n".join(cables)
+    return None
+
+
 # ---------- Прошивка ----------
 
 class FlashJob:
@@ -551,8 +577,10 @@ class FlashJob:
             cable = CABLE
             if not cable:
                 cables, out = get_cables()
-                if not cables:
-                    error_message = "Программатор не найден\n\n" + out
+                problem = cable_problem(cables)
+                if problem:
+                    # несколько кабелей без CABLE: иначе два агента на компьютере прошивали бы одну плату
+                    error_message = problem if cables else f"{problem}\n\n{out}"
                     result.update(output=error_message, http_status=503)
                     return
                 cable = cables[0]
@@ -643,10 +671,17 @@ def status():
 @app.get("/check", dependencies=[Depends(require_token_or_local)])
 def check():
     cables, out = get_cables()
+    problem = cable_problem(cables)
     state = camera.state()
     # camera: true — кадры идут, false — ошибка камеры, null — камера сейчас выключена или не настроена
     ok_camera = True if state["ok"] else (False if state["running"] and state["error"] else None)
-    return {"ok": bool(cables), "cables": cables, "output": out, "camera": ok_camera, "camera_state": state}
+    return {
+        "ok": problem is None,
+        "cables": cables,
+        "output": f"{problem}\n\n{out}" if problem else out,
+        "camera": ok_camera,
+        "camera_state": state,
+    }
 
 
 @app.post("/upload", dependencies=[Depends(require_token)])

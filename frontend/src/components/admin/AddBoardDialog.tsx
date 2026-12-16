@@ -4,6 +4,7 @@ import { ApiError, api, type AdminBoard } from '../../api';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { TextField } from '../ui/TextField';
+import { CHIP_RE, chipFamily, DEFAULT_CHIP } from '../../lib/chips';
 
 const CODE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const URL_RE = /^https?:\/\/[^\s/:]+(:\d{1,5})?(\/\S*)?$/;
@@ -40,6 +41,7 @@ export function AddBoardDialog({
   const [code, setCode] = useState(() => nextCode(codes));
   const [url, setUrl] = useState('http://');
   const [pairCode, setPairCode] = useState('');
+  const [chip, setChip] = useState(DEFAULT_CHIP);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,14 +49,17 @@ export function AddBoardDialog({
   const codeOk = CODE_RE.test(code.trim());
   const urlOk = URL_RE.test(url.trim());
   const pairOk = pairCode.replace(/\D/g, '').length === 6;
+  const chipValue = chip.trim().toUpperCase();
+  const chipOk = CHIP_RE.test(chipValue);
+  const family = chipFamily(chipValue);
 
   const save = async () => {
     setTouched(true);
-    if (!codeOk || !urlOk || !pairOk) return;
+    if (!codeOk || !urlOk || !pairOk || !chipOk) return;
     setSaving(true);
     setError(null);
     try {
-      onAdded(await api.admin.addBoard(code.trim(), url.trim(), pairCode.replace(/\D/g, '')));
+      onAdded(await api.admin.addBoard(code.trim(), url.trim(), pairCode.replace(/\D/g, ''), chipValue));
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Сервер не ответил. Попробуйте ещё раз.');
       setSaving(false);
@@ -115,6 +120,23 @@ export function AddBoardDialog({
             autoComplete="one-time-code"
             error={touched && !pairOk ? 'Шесть цифр с экрана стенда' : undefined}
           />
+          <div>
+            <TextField
+              label="Модель ПЛИС"
+              value={chip}
+              onChange={(e) => setChip(e.target.value.toUpperCase())}
+              placeholder={DEFAULT_CHIP}
+              maxLength={32}
+              autoComplete="off"
+              spellCheck={false}
+              error={touched && !chipOk ? 'Маркировка чипа из Quartus, например EP3C25F324C8' : undefined}
+            />
+            {!(touched && !chipOk) && (
+              <p className="mt-2 text-sm text-muted">
+                {family ? `${family}. ` : chipOk ? 'Семейство не распознано. ' : ''}Как в Quartus: Assignments → Device.
+              </p>
+            )}
+          </div>
         </div>
         {error && (
           <p role="alert" className="mt-4 rounded-panel bg-danger-soft px-4 py-3 text-sm font-medium text-danger">
