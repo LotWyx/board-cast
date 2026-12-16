@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api, type AdminBoard, type AgentCheck, type CameraHandlers } from '../../api';
 import { VideoPanel } from '../stand/VideoPanel';
-import { ago, boardState, BOARD_STATE_LABEL, clock } from '../../lib/admin';
+import { ago, clock } from '../../lib/admin';
 import { cn } from '../../lib/cn';
 import { formatDuration, plural } from '../../lib/format';
 import { useNow } from '../../hooks/useNow';
@@ -221,15 +221,14 @@ export function BoardControls({ board, onClose }: { board: AdminBoard; onClose: 
       enabled ? `Стенд ${board.uiId} включён` : `Стенд ${board.uiId} отключён`,
     );
 
-  // состояние — теми же словами и цветами, что на карточке; подробности о связи — во всплывающей подсказке
-  const state = boardState(board);
-  const stateHint = board.configError
+  // доступность уже видна на карточке рядом — здесь только то, чего на ней нет: ошибка настройки и связь
+  const linkNote = board.configError
     ? board.configError
     : board.failedChecks > 0
       ? `Не отвечает ${board.failedChecks} ${plural(board.failedChecks, 'проверку', 'проверки', 'проверок')} подряд`
       : board.lastCheckedAt
         ? `Связь проверена ${ago(board.lastCheckedAt, now)}`
-        : undefined;
+        : null;
   const agentHost = board.agentUrl?.replace(/^https?:\/\//, '');
 
   return (
@@ -239,30 +238,24 @@ export function BoardControls({ board, onClose }: { board: AdminBoard; onClose: 
           <h2 id={`board-controls-${board.id}`} className="text-2xl font-bold leading-none tracking-[-0.02em]">
             Стенд {board.uiId}
           </h2>
-          {/* код и связь в одну строку; связь — спокойной плашкой, как статус на карточке */}
+          {/* код платы и модель; доступность — на карточке */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="rounded-full bg-surface px-3 py-1 text-sm font-semibold text-ink">{board.code}</span>
             <span title={board.chip} className="rounded-full bg-surface px-3 py-1 text-sm font-semibold text-muted">
               {board.family ?? board.chip}
             </span>
-            <span
-              title={stateHint}
+          </div>
+          {linkNote && (
+            <p
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1 text-sm font-semibold',
-                state === 'free' ? 'text-brand-text' : state === 'busy' ? 'text-busy' : 'text-muted',
+                'mt-2 text-sm',
+                board.configError || board.failedChecks > 0 ? 'font-medium text-danger' : 'text-muted',
+                check === 'pending' && 'animate-pulse',
               )}
             >
-              <span
-                aria-hidden
-                className={cn(
-                  'size-[7px] shrink-0 rounded-full',
-                  state === 'free' ? 'bg-brand' : state === 'busy' ? 'bg-busy-dot' : 'bg-muted/50',
-                  check === 'pending' && 'animate-pulse',
-                )}
-              />
-              {board.configError ? 'Ошибка в hosts.json' : BOARD_STATE_LABEL[state]}
-            </span>
-          </div>
+              {linkNote}
+            </p>
+          )}
         </div>
         <IconButton label="Закрыть" onClick={onClose} className="size-9">
           <X className="size-4" />

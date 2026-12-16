@@ -1,4 +1,4 @@
-import type { AdminBoard, EndReason, Role } from '../api';
+import type { EndReason, Role } from '../api';
 
 export const ROLE_LABEL: Record<Role, string> = { student: 'Студент', admin: 'Администратор' };
 
@@ -11,24 +11,6 @@ export const END_REASON_LABEL: Record<EndReason, string> = {
   board_disabled: 'Плата отключена администратором',
   board_deleted: 'Плата удалена администратором',
   admin: 'Завершён администратором',
-};
-
-export type BoardState = 'disabled' | 'unconfigured' | 'offline' | 'busy' | 'free';
-
-/** Отключение администратором важнее всего: такую плату студенты не видят */
-export function boardState(b: AdminBoard): BoardState {
-  if (!b.enabled) return 'disabled';
-  if (!b.configured) return 'unconfigured';
-  if (!b.available) return 'offline';
-  return b.session ? 'busy' : 'free';
-}
-
-export const BOARD_STATE_LABEL: Record<BoardState, string> = {
-  disabled: 'Отключён',
-  unconfigured: 'Нет в hosts.json',
-  offline: 'Недоступен',
-  busy: 'Используется',
-  free: 'Доступен',
 };
 
 export type Period = 'today' | 'week' | 'month' | 'all';
