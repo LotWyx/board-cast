@@ -345,7 +345,7 @@ export const httpApi: BoardCastApi = {
     try {
       const { data } = await request<{ access_token: string }>('/login', {
         method: 'POST',
-        json: { login, password },
+        json: { login, password, remember },
         anonymous: true,
       });
       token = data.access_token;

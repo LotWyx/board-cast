@@ -73,6 +73,17 @@ def clean_limiters():
 
 # ---------- вход ----------
 
+@pytest.mark.parametrize("remember, minutes", [(False, 12 * 60), (True, 30 * 24 * 60)])
+def test_login_ttl_depends_on_remember(monkeypatch, remember, minutes):
+    """Без «Запомнить меня» — вход на 12 часов, с галочкой — на 30 дней."""
+    conn = user_row()
+    use_db(monkeypatch, conn, auth)
+    r = client.post("/login", json={"login": "test_user", "password": PASSWORD, "remember": remember})
+    assert r.status_code == 200 and r.json()["expires_in"] == minutes * 60
+    insert = next(p for s, p in conn.queries if s.startswith("INSERT INTO user_sessions"))
+    assert insert[2] == minutes
+
+
 def test_login_ok(monkeypatch):
     conn = user_row()
     use_db(monkeypatch, conn, auth)

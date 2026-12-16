@@ -9,7 +9,9 @@ import { cn } from '../../lib/cn';
  *
  * Элементы помечаются атрибутом data-tour="…". Шаги, чьих элементов на странице нет
  * (например, у занятых стендов нет кнопки «Начать работу»), пропускаются.
- * Обучение показывается один раз для каждого пользователя; повторить — replayTour().
+ * Обучение показывается один раз для каждого пользователя: пройденным оно считается, как
+ * только показан первый шаг — перезагрузка или уход со страницы посередине не запускают
+ * его заново. Повторить — replayTour() (кнопка «Как пользоваться»).
  */
 export interface TourStep {
   /** значение атрибута data-tour у подсвечиваемого элемента */
@@ -64,22 +66,39 @@ export function Tour({ id, user, steps }: TourProps) {
   const nextRef = useRef<HTMLButtonElement>(null);
   const stepsRef = useRef(steps);
   stepsRef.current = steps;
+  const markSeen = useCallback(() => {
+    try {
+      localStorage.setItem(storageKey(id, user), '1');
+    } catch {
+      /* приватный режим — обучение просто покажется ещё раз */
+    }
+  }, [id, user]);
+  const markSeenRef = useRef(markSeen);
+  markSeenRef.current = markSeen;
+  // запуск, который ещё ждёт элементов страницы: автоматический или по кнопке — один на всех
+  const pendingRef = useRef<(() => void) | null>(null);
 
   /** Ждём, пока на странице появятся элементы (данные загружаются), и запускаем */
   const start = useCallback(() => {
+    pendingRef.current?.();
     let tries = 0;
     let timer = 0;
     const attempt = () => {
       const available = stepsRef.current.filter((s) => findTarget(s.target));
       if (available.length > 0) {
         // небольшая пауза — пусть страница доиграет анимацию появления
-        timer = window.setTimeout(() => setActive({ steps: available, index: 0 }), 500);
+        timer = window.setTimeout(() => {
+          markSeenRef.current();
+          setActive({ steps: available, index: 0 });
+        }, 500);
         return;
       }
       if (++tries < 30) timer = window.setTimeout(attempt, 300);
     };
     attempt();
-    return () => window.clearTimeout(timer);
+    const cancel = () => window.clearTimeout(timer);
+    pendingRef.current = cancel;
+    return cancel;
   }, []);
 
   // автоматический запуск — один раз для пользователя
@@ -108,14 +127,10 @@ export function Tour({ id, user, steps }: TourProps) {
   }, [start]);
 
   const finish = useCallback(() => {
-    try {
-      localStorage.setItem(storageKey(id, user), '1');
-    } catch {
-      /* приватный режим — обучение просто покажется ещё раз */
-    }
+    markSeen();
     setActive(null);
     setBox(null);
-  }, [id, user]);
+  }, [markSeen]);
 
   const step = active ? active.steps[active.index] : null;
 

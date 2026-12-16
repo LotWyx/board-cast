@@ -16,7 +16,10 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 # Сколько живёт токен входа. Можно переопределить переменной окружения.
+# Срок входа: без «Запомнить меня» — SESSION_TTL_MINUTES (12 часов; в браузере вход ещё и
+# живёт только до закрытия вкладки), с галочкой — SESSION_REMEMBER_DAYS (30 дней)
 SESSION_TTL_MINUTES = int(os.environ.get("SESSION_TTL_MINUTES", "720"))
+SESSION_REMEMBER_DAYS = int(os.environ.get("SESSION_REMEMBER_DAYS", "30"))
 
 # Не больше 5 неудач за 5 минут для пары (IP, логин) и 30 для одного IP
 login_limiter = FailureLimiter(max_failures=5, window_seconds=300)
@@ -34,6 +37,8 @@ class LoginRequest(BaseModel):
     login: str = Field(min_length=1, max_length=80)
     # Верхний предел защищает от запросов с огромным паролем: Argon2 на них тратит ресурсы
     password: str = Field(min_length=1, max_length=128)
+    # «Запомнить меня»: вход на SESSION_REMEMBER_DAYS вместо SESSION_TTL_MINUTES
+    remember: bool = False
 
 
 class LoginResponse(BaseModel):
@@ -133,6 +138,7 @@ def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginRe
 
     # 4. Выдаём токен. В БД попадает только его хеш.
     token, token_hash = new_session_token()
+    ttl_minutes = SESSION_REMEMBER_DAYS * 24 * 60 if data.remember else SESSION_TTL_MINUTES
     try:
         with connect() as conn:  # все команды — одна транзакция
             conn.execute(
@@ -142,7 +148,7 @@ def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginRe
             conn.execute(
                 "INSERT INTO user_sessions (user_id, token_hash, expires_at) "
                 "VALUES (%s, %s, now() + make_interval(mins => %s::int))",
-                (user_id, token_hash, SESSION_TTL_MINUTES),
+                (user_id, token_hash, ttl_minutes),
             )
             conn.execute("UPDATE users SET last_login_at = now() WHERE user_id = %s", (user_id,))
             _log_login(conn, user_id, login, "login", request)
@@ -152,7 +158,7 @@ def sign_in(data: LoginRequest, request: Request, response: Response) -> LoginRe
 
     login_limiter.reset(pair_key)
     response.headers["Cache-Control"] = "no-store"  # токен не должен кэшироваться
-    return LoginResponse(access_token=token, expires_in=SESSION_TTL_MINUTES * 60)
+    return LoginResponse(access_token=token, expires_in=ttl_minutes * 60)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

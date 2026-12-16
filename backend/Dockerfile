@@ -1,5 +1,5 @@
 # Версия Python, адрес и порт uvicorn задаются в .env и приходят из docker-compose
-ARG PYTHON_VERSION
+ARG PYTHON_VERSION=3.12
 
 # Общая часть для dev и prod
 FROM python:${PYTHON_VERSION}-slim AS base
