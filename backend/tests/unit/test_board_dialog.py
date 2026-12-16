@@ -12,6 +12,7 @@ from _fakedb import (
     OTHER_USER,
     USER,
     FakeConn,
+    board_cols,
     use_db,
     use_hosts,
 )
@@ -23,7 +24,7 @@ from app.main import app
 from app.routes import board_dialog, job_events
 
 client = TestClient(app)
-# hosts.json: код → адрес агента, ключ, включена ли
+# платы: код → адрес агента, включена ли (в базе), ключ агента (в hosts.json)
 HOSTS = {"board-1": {"url": "http://agent:9000", "token": "t", "enabled": True},
          "board-2": {"url": "http://agent2:9000", "token": "t", "enabled": True}}
 SESSION = {**BEARER, "B-Session-Id": "10"}
@@ -49,38 +50,37 @@ def reasons(conn):
 def test_board_list_statuses_without_holder_ids(monkeypatch):
     hosts = {**HOSTS,
              "board-3": {"url": "http://pc3:9000", "token": "t", "enabled": True},
-             "board-4": {"url": "http://pc4:9000", "token": "t", "enabled": False},   # отключена
-             "board-5": {"url": "http://pc5:9000", "token": "t", "enabled": True},
-             "board-6": {"url": "http://PC5:9000/", "token": "t", "enabled": True}}  # тот же адрес, что у board-5
+             "board-5": {"url": "http://pc5:9000", "token": "", "enabled": True}}   # агент не привязан
     rows = [
-        (1, "board-1", True, None, None),   # свободна
-        (2, "board-2", True, 2, 600),       # занята другим
-        (3, "board-3", False, None, None),  # агент не отвечает
-        (5, "board-5", True, None, None),   # ошибка в hosts.json
+        (1, "board-1", True, None, None, *board_cols(hosts, "board-1")),   # свободна
+        (2, "board-2", True, 2, 600, *board_cols(hosts, "board-2")),       # занята другим
+        (3, "board-3", False, None, None, *board_cols(hosts, "board-3")),  # агент не отвечает
+        (5, "board-5", True, None, None, *board_cols(hosts, "board-5")),   # нет ключа в hosts.json
     ]
     conn = db(monkeypatch, handler=lambda sql, p: rows if sql.startswith("SELECT b.board_id") else None, hosts=hosts)
     boards = client.get("/board/boards", headers=BEARER).json()
     assert [b["status"] for b in boards] == ["free", "busy", "unavailable", "unavailable"]
     assert boards[1]["seconds_left"] == 600 and "user_id" not in str(boards)
-    # студенту — только включённые из hosts.json; строки boards для них создаются сами
-    shown = ["board-1", "board-2", "board-3", "board-5", "board-6"]
-    assert conn.ran("SELECT b.board_id")[0][1] == (shown,)
-    assert conn.ran("INSERT INTO boards (board_code)")[0][1] == (shown,)
-    assert "is_enabled" not in str(conn.queries)
+    assert "agent" not in str(boards) and "token" not in str(boards)
+    # студенту — только включённые (отбирает запрос); строки boards сами не создаются
+    assert conn.ran("SELECT b.board_id")[0][1] == (False,)
+    assert not conn.ran("INSERT INTO boards")
 
 
 def test_admin_sees_disabled_boards(monkeypatch):
-    rows = [(1, "board-1", True, None, None), (2, "board-2", True, 5, 300)]
-    conn = db(monkeypatch, ADMIN_ROW, lambda sql, p: rows if sql.startswith("SELECT b.board_id") else None,
-              hosts={**HOSTS, "board-1": {**HOSTS["board-1"], "enabled": False}})
+    hosts = {**HOSTS, "board-1": {**HOSTS["board-1"], "enabled": False}}
+    rows = [(1, "board-1", True, None, None, *board_cols(hosts, "board-1")),
+            (2, "board-2", True, 5, 300, *board_cols(hosts, "board-2"))]
+    conn = db(monkeypatch, ADMIN_ROW, lambda sql, p: rows if sql.startswith("SELECT b.board_id") else None, hosts=hosts)
     boards = client.get("/board/boards", headers=BEARER).json()
     assert [b["status"] for b in boards] == ["disabled", "mine"]
-    assert conn.ran("SELECT b.board_id")[0][1] == (["board-1", "board-2"],)
+    assert conn.ran("SELECT b.board_id")[0][1] == (True,)
     assert not conn.has("board_session_log")  # на администратора ограничение не действует
 
 
 def test_board_list_shows_reconnect_cooldown(monkeypatch):
-    rows = [(1, "board-1", True, None, None), (2, "board-2", True, None, None)]
+    rows = [(1, "board-1", True, None, None, *board_cols(HOSTS, "board-1")),
+            (2, "board-2", True, None, None, *board_cols(HOSTS, "board-2"))]
 
     def handler(sql, params):
         if sql.startswith("SELECT b.board_id"):
@@ -98,12 +98,13 @@ def test_board_list_shows_reconnect_cooldown(monkeypatch):
 
 # ---------- подключение ----------
 
-def connect_handler(holder=None, mine=None, board=(1, True), inserted=(10, *TIMING)):
+def connect_handler(holder=None, mine=None, board=(1, True), inserted=(10, *TIMING), boards=HOSTS):
+    """board — (board_id, is_available); адрес, enabled и chip — из описания плат boards."""
     def handler(sql, params):
         if sql.startswith("DELETE FROM board_sessions WHERE board_session_id") and mine:
             return (mine[1],)   # код платы завершённого сеанса
-        if sql.startswith("SELECT board_id, is_available FROM boards"):
-            return board
+        if sql.startswith("SELECT board_id, is_available, is_enabled, agent_url, chip FROM boards"):
+            return (*board, *board_cols(boards, params[0])) if params[0] in boards else None
         if sql.startswith("SELECT user_id FROM board_sessions"):
             return holder
         if sql.startswith("SELECT s.board_session_id, b.board_code FROM board_sessions"):
@@ -249,23 +250,24 @@ def test_check_boards_reconciles_camera(session, camera_session, expected):
 
 
 @pytest.mark.parametrize("user,code,enabled,available,status", [
-    (USER, "board-9", True, True, 404),        # нет в hosts.json
+    (USER, "board-9", True, True, 404),        # такой платы нет
     (USER, "board-1", False, True, 404),       # студент не видит отключённую
     (ADMIN_ROW, "board-1", False, True, 409),  # администратор видит, но подключиться нельзя
     (USER, "board-1", True, False, 503),       # агент не отвечает
 ])
 def test_connect_refused(monkeypatch, user, code, enabled, available, status):
-    conn = db(monkeypatch, user, connect_handler(board=(1, available)),
-              hosts={**HOSTS, "board-1": {**HOSTS["board-1"], "enabled": enabled}})
+    hosts = {**HOSTS, "board-1": {**HOSTS["board-1"], "enabled": enabled}}
+    conn = db(monkeypatch, user, connect_handler(board=(1, available), boards=hosts), hosts=hosts)
     assert client.post(f"/board/sessions/{code}", headers=BEARER).status_code == status
     assert not conn.ran("WITH s AS ( INSERT")
 
 
-def test_connect_board_with_hosts_conflict(monkeypatch):
-    """Тот же адрес агента у двух плат — ни к одной подключиться нельзя."""
-    db(monkeypatch, handler=connect_handler(),
-       hosts={**HOSTS, "board-3": {"url": "http://AGENT:9000/", "token": "x", "enabled": True}})
+def test_connect_board_without_key(monkeypatch):
+    """Плата в базе, а ключа агента в hosts.json нет (агент не привязан) — подключиться нельзя."""
+    hosts = {**HOSTS, "board-1": {**HOSTS["board-1"], "token": ""}}
+    conn = db(monkeypatch, handler=connect_handler(boards=hosts), hosts=hosts)
     assert client.post("/board/sessions/board-1", headers=BEARER).status_code == 503
+    assert not conn.ran("WITH s AS ( INSERT")
 
 
 # ---------- сеанс: текущий, продление, выход ----------
@@ -326,7 +328,8 @@ def test_release_own_session(monkeypatch):
 
 # ---------- прошивка ----------
 
-TARGET = (1, "board-1", True)
+# сеанс → плата: board_id, код, доступна, включена, адрес агента, чип
+TARGET = (1, "board-1", True, True, "http://agent:9000", None)
 
 
 def jobs_handler(current=None):
@@ -555,57 +558,3 @@ def test_video_param_limits(monkeypatch):
 def test_removed_endpoints(monkeypatch, method, url):
     db(monkeypatch, ADMIN_ROW)
     assert getattr(client, method)(url, headers=BEARER).status_code in (404, 405)
-
-
-# ---------- hosts.json: повторяющиеся коды и адреса агентов ----------
-
-def test_agent_address_normalized():
-    same = ["http://PC1:80/", "http://pc1", "http://pc1/"]
-    assert len({board_dialog.agent_address(u) for u in same}) == 1
-    assert board_dialog.agent_address("http://localhost:9000") == board_dialog.agent_address("http://127.0.0.1:9000/")
-    assert board_dialog.agent_address("http://pc1:9000") != board_dialog.agent_address("http://pc1:9001")
-
-
-def test_host_conflicts():
-    items = [
-        {"board_code": "board-1", "board_url": "http://10.0.0.11:9000"},
-        {"board_code": "board-2", "board_url": "http://10.0.0.11:9000/"},  # тот же компьютер
-        {"board_code": "board-3", "board_url": "http://10.0.0.13:9000"},
-        {"board_code": "board-4", "board_url": "http://10.0.0.14:9000"},
-        {"board_code": "board-4", "board_url": "http://10.0.0.15:9000"},  # код повторяется
-    ]
-    errors = board_dialog.host_conflicts(items)
-    assert errors == {
-        "board-1": "Тот же адрес агента у board-2",
-        "board-2": "Тот же адрес агента у board-1",
-        "board-4": "Код платы повторяется в hosts.json",
-    }
-
-
-def test_conflicting_boards_are_not_used(monkeypatch):
-    use_hosts(monkeypatch, {
-        "board-1": {"url": "http://pc1:9000", "token": "a", "enabled": True},
-        "board-2": {"url": "http://PC1:9000/", "token": "b", "enabled": True},
-        "board-3": {"url": "http://pc3:9000", "token": "c", "enabled": True},
-    })
-    assert set(board_dialog.load_hosts()) == {"board-3"}
-    assert set(board_dialog.host_errors()) == {"board-1", "board-2"}
-
-
-def test_duplicate_code_in_hosts_object(monkeypatch):
-    """Повтор ключа в JSON-объекте json.loads молча затёр бы — его тоже ловим."""
-    path = use_hosts(monkeypatch, {})
-    path.write_text('{"board-1": {"url": "http://pc1:9000", "token": "a"},'
-                    ' "board-1": {"url": "http://pc2:9000", "token": "b"}}')
-    assert board_dialog.load_hosts() == {}
-    assert board_dialog.host_errors() == {"board-1": "Код платы повторяется в hosts.json"}
-
-
-def test_hosts_reread_after_change(monkeypatch):
-    """Файл правят руками и с сайта — изменения видны без перезапуска."""
-    path = use_hosts(monkeypatch, {"board-1": {"url": "http://pc1:9000", "token": "a", "enabled": True}})
-    assert board_dialog.load_hosts()["board-1"]["is_enabled"] is True
-    path.write_text('{"board-1": {"url": "http://pc1:9000", "token": "a", "enabled": false}, '
-                    '"board-2": {"url": "http://pc2:9000", "token": "b"}}')
-    hosts = board_dialog.load_hosts()
-    assert hosts["board-1"]["is_enabled"] is False and hosts["board-2"]["is_enabled"] is True

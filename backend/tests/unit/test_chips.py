@@ -1,5 +1,5 @@
 from app.chips import board_chip, family, sof_chip, sof_mismatch
-from app.hosts import host_conflicts
+from app.hosts import NOT_PAIRED, board_error
 
 
 def _sof(chip: bytes) -> bytes:
@@ -34,9 +34,9 @@ def test_sof_mismatch():
     assert sof_mismatch(b"SOF-test", "EP3C25F324C8") is None
 
 
-def test_bad_chip_is_board_error():
-    entries = [
-        {"board_code": "a", "board_url": "http://pc1:9000", "chip": "CYCLONE III"},
-        {"board_code": "b", "board_url": "http://pc2:9000", "chip": "EP3C25F324C8"},
-    ]
-    assert list(host_conflicts(entries)) == ["a"]
+def test_board_error():
+    keys = {"a": "k", "b": "k"}
+    assert "модель ПЛИС" in board_error("a", "http://pc1:9000", "CYCLONE III", keys)
+    assert board_error("b", "http://pc2:9000", "EP3C25F324C8", keys) is None
+    assert board_error("c", "http://pc3:9000", None, keys) == NOT_PAIRED
+    assert board_error("a", None, None, keys) == "Не задан адрес агента"

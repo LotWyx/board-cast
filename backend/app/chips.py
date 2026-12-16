@@ -1,6 +1,6 @@
 """Модели ПЛИС на стендах.
 
-У платы в hosts.json поле chip — маркировка чипа, как в Quartus (Assignments → Device),
+У платы в базе (boards.chip) поле chip — маркировка чипа, как в Quartus (Assignments → Device),
 например 5CGXFC5C6F27C7 (Cyclone V GX Starter Kit) или EP3C25F324C8 (Cyclone III).
 Нет поля — BOARD_DEFAULT_CHIP (по умолчанию чип Cyclone V GX Starter Kit).
 
@@ -55,7 +55,7 @@ def family(chip: str | None) -> str | None:
 
 
 def board_chip(entry: dict | None) -> str:
-    """Чип платы из записи hosts.json (или чип по умолчанию)."""
+    """Чип платы из её записи (или чип по умолчанию)."""
     return (entry or {}).get("chip") or DEFAULT_CHIP
 
 

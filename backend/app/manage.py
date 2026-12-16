@@ -4,7 +4,7 @@
     python -m app.manage set-role <почта> student|admin
     python -m app.manage list-users
     python -m app.manage add-board <код> <адрес агента> <код привязки> [--chip EP3C25F324C8]
-    python -m app.manage list-boards   # платы из hosts.json и ошибки в нём
+    python -m app.manage list-boards   # платы и ошибки в их настройке (например, нет ключа)
 
 Регистрации на сайте нет: учётные записи заводит администратор сервера. Почта (@tpu.ru,
 можно без домена: ivanov или ivanov@tpu.ru) и пароль — от учётной записи ТПУ; в БД хранится только хеш пароля (Argon2). Пароль для create-user
@@ -87,13 +87,14 @@ def list_users() -> int:
     return 0
 
 
-def add_board(code: str, url: str, pair_code: str, chip: str | None = None) -> int:
-    """Привязывает агента по коду с экрана стенда и добавляет плату в hosts.json."""
+def add_board(code: str, url: str, pair_code: str | None, chip: str | None = None, token_stdin: bool = False) -> int:
+    """Привязывает агента по коду с экрана стенда: плата — в базу, ключ — в hosts.json.
+    С token_stdin — без привязки: ключ, заданный агенту в AGENT_TOKEN, читается из stdin."""
     import re
 
-    from app import hosts
     from app.chips import DEFAULT_CHIP, normalize_chip
-    from app.pairing import PairError, normalize_code, pair_agent
+    from app.pairing import PairError, normalize_code
+    from app.pairing import add_board as pair_and_add
 
     url = url.strip().rstrip("/")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code):
@@ -102,40 +103,35 @@ def add_board(code: str, url: str, pair_code: str, chip: str | None = None) -> i
     if not url.startswith(("http://", "https://")):
         print("Адрес агента — вида http://10.0.0.11:9000", file=sys.stderr)
         return 1
+    token = sys.stdin.readline().strip() if token_stdin else None
+    if token_stdin and len(token) < 16:
+        print("Ключ — не короче 16 символов", file=sys.stderr)
+        return 1
+    if not token_stdin and not pair_code:
+        print("Нужен код привязки с экрана стенда (или --token-stdin)", file=sys.stderr)
+        return 1
     try:
-        pair_code = normalize_code(pair_code)
+        pair_code = normalize_code(pair_code) if pair_code else None
         chip = normalize_chip(chip) if chip else DEFAULT_CHIP
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
-    with hosts.editing() as data:
-        if code in data:
-            print(f"Плата {code} уже есть", file=sys.stderr)
-            return 1
-        same = sorted(c for c, e in data.items() if hosts.agent_address(e["url"]) == hosts.agent_address(url))
-        if same:
-            print(f"Этот адрес агента уже у {', '.join(same)}", file=sys.stderr)
-            return 1
-        try:
-            token = pair_agent(url, pair_code)
-        except PairError as e:
-            print(e.message, file=sys.stderr)
-            return 1
-        data[code] = {"url": url, "token": token, "enabled": True, "chip": chip}
+    try:
+        with connect() as conn:
+            pair_and_add(conn, code, url, pair_code, chip, token)
+    except PairError as e:
+        print(e.message, file=sys.stderr)
+        return 1
     print(f"Плата {code} ({chip}) добавлена, агент привязан.")
     return 0
 
 
 def list_boards() -> int:
-    """Платы из hosts.json: код, адрес, чип, включена ли; ошибки — в stderr."""
+    """Платы из базы: код, адрес, чип, включена ли; платы без ключа и т. п. — в stderr."""
     from app import hosts
     from app.chips import board_chip
 
-    try:
-        data = hosts.read()
-    except FileNotFoundError:
-        print(f"Нет файла {hosts.HOSTS_FILE}", file=sys.stderr)
-        return 1
+    data = hosts.read()
     for code, e in sorted(data.boards.items()):
         print(f"{code:16} {e['board_url']:40} {board_chip(e):16} {'включена' if e['is_enabled'] else 'отключена'}")
     for code, reason in sorted(data.errors.items()):
@@ -155,19 +151,21 @@ def main(argv=None) -> int:
     p.add_argument("--name", default="", help="ФИО")
     p.add_argument("--password-stdin", action="store_true")
     sub.add_parser("list-users", help="список пользователей")
-    p = sub.add_parser("add-board", help="привязать агента по коду и добавить плату в hosts.json")
+    p = sub.add_parser("add-board", help="привязать агента по коду и добавить плату")
     p.add_argument("code", help="код платы, например board-7")
     p.add_argument("url", help="адрес агента, например http://10.0.0.17:9000")
-    p.add_argument("pair_code", help="код привязки, который агент показывает на компьютере стенда")
+    p.add_argument("pair_code", nargs="?", help="код привязки, который агент показывает на компьютере стенда")
+    p.add_argument("--token-stdin", action="store_true",
+                   help="без привязки: ключ, заданный агенту в AGENT_TOKEN, — из stdin")
     p.add_argument("--chip", help="маркировка ПЛИС из Quartus (по умолчанию BOARD_DEFAULT_CHIP)")
-    sub.add_parser("list-boards", help="платы из hosts.json и ошибки в нём")
+    sub.add_parser("list-boards", help="платы и ошибки в их настройке")
     args = parser.parse_args(argv)
     if args.command == "set-role":
         return set_role(args.login, args.role)
     if args.command == "create-user":
         return create_user(args.login, "admin" if args.admin else "student", args.name, args.password_stdin)
     if args.command == "add-board":
-        return add_board(args.code, args.url, args.pair_code, args.chip)
+        return add_board(args.code, args.url, args.pair_code, args.chip, args.token_stdin)
     if args.command == "list-boards":
         return list_boards()
     return list_users()

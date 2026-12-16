@@ -159,9 +159,9 @@ export interface AdminBoard {
   code: string;
   /** boards.is_enabled: включена администратором */
   enabled: boolean;
-  /** Описана в hosts.json (адрес и токен агента) */
+  /** Можно использовать: есть адрес агента и его ключ в hosts.json */
   configured: boolean;
-  /** Ошибка в hosts.json (повторяется код или адрес агента): плата не используется */
+  /** Почему плату нельзя использовать (например, агент не привязан — нет ключа) */
   configError?: string | null;
   agentUrl: string | null;
   /** Маркировка ПЛИС и её семейство */
@@ -266,7 +266,7 @@ export interface AdminApi {
   abortFlash(boardId: number): Promise<void>;
   /** Видео с камеры стенда — тот же поток, что у студента, но без сеанса. Возвращает «остановить» */
   openCamera(boardId: number, handlers: CameraHandlers): () => void;
-  /** Добавить стенд: сервер привязывает агента по коду с экрана стенда и записывает стенд в hosts.json */
+  /** Добавить стенд: сервер привязывает агента по коду с экрана стенда стенд — в базу, ключ — в hosts.json */
   /** chip — маркировка ПЛИС; пусто — чип по умолчанию на сервере */
   addBoard(code: string, url: string, pairCode: string, chip?: string): Promise<AdminBoard>;
 

@@ -50,18 +50,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 
 from app.celery_app import celery_app
-from app.chips import board_chip, family, sof_mismatch
+from app.chips import DEFAULT_CHIP, family, sof_mismatch
 from app.db import connect
 from app.deps import CurrentUser, get_current_user
-from app.hosts import (  # noqa: F401
-    HOSTS_FILE,
-    READ_ERRORS,
-    agent_address,
-    host_conflicts,
-    host_errors,
-    load_hosts,
-)
-from app.hosts import read as read_hosts
+from app.hosts import HOSTS_FILE, READ_ERRORS, board_error, load_hosts, tokens
 from app.storage import delete_firmware, save_firmware
 
 router = APIRouter(prefix="/board", tags=["board"])
@@ -174,44 +166,15 @@ def _send_camera_loop() -> None:
                 log.warning("Камера %s: /camera/%s не прошёл: %s", board_code, action, e)
 
 
-# ---------- hosts.json (app/hosts.py) ----------
+# ---------- ключи агентов (hosts.json, app/hosts.py) ----------
 
-def configured_hosts() -> dict[str, dict]:
-    """Платы из hosts.json, которые можно использовать; 503, если файл испорчен."""
+def agent_tokens() -> dict[str, str]:
+    """Ключи агентов «код платы → ключ»; 503, если файл испорчен."""
     try:
-        return load_hosts()
-    except FileNotFoundError:
-        return {}
+        return tokens()
     except READ_ERRORS:
         log.exception("Ошибка чтения %s", HOSTS_FILE)
         raise HTTPException(503, "Конфигурация плат недоступна")
-
-
-def all_hosts() -> dict[str, dict]:
-    """Все платы из hosts.json, и с ошибками (их видно администратору); 503, если файл испорчен."""
-    try:
-        return read_hosts().boards
-    except FileNotFoundError:
-        return {}
-    except READ_ERRORS:
-        log.exception("Ошибка чтения %s", HOSTS_FILE)
-        raise HTTPException(503, "Конфигурация плат недоступна")
-
-
-def ensure_boards(conn, codes) -> None:
-    """Строки boards для плат из hosts.json: в базе от платы хранится только код.
-
-    Вставляются только недостающие: INSERT … ON CONFLICT DO NOTHING тратит номер из
-    последовательности board_id даже без вставки, а вызывается при каждом списке плат —
-    новый стенд получал бы номер вроде 788 (номер стенда на сайте — board_id)."""
-    codes = list(codes)
-    if codes:
-        conn.execute(
-            "INSERT INTO boards (board_code) SELECT c FROM unnest(%s::text[]) AS c "
-            "WHERE NOT EXISTS (SELECT 1 FROM boards b WHERE b.board_code = c) "
-            "ON CONFLICT (board_code) DO NOTHING",
-            (codes,),
-        )
 
 
 # ---------- Сеанс подключения ----------
@@ -313,33 +276,30 @@ def cooldown_message(seconds: int) -> str:
 
 @router.get("/boards")
 def list_boards(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
-    """Платы для страницы выбора — все из hosts.json. Студент видит включённые, администратор — все.
+    """Платы для страницы выбора. Студент видит включённые, администратор — все.
 
     status: free — можно подключиться; busy — занята другим; mine — занята мной;
-    unavailable — агент не отвечает или плата не описана в hosts.json (серая);
+    unavailable — агент не отвечает или не привязан (серая);
     disabled — отключена администратором (видит только администратор).
     """
-    hosts = configured_hosts()
-    entries = all_hosts()
-    listed = {code: e["is_enabled"] for code, e in entries.items()}
-    shown = [code for code, enabled in listed.items() if enabled or user.is_admin]
+    keys = agent_tokens()
     with db() as conn:
-        ensure_boards(conn, shown)
         rows = conn.execute(
             "SELECT b.board_id, b.board_code, b.is_available, s.user_id, "
-            "GREATEST(0, EXTRACT(EPOCH FROM s.expires_at - now()))::int "
+            "GREATEST(0, EXTRACT(EPOCH FROM s.expires_at - now()))::int, "
+            "b.is_enabled, b.agent_url, b.chip "
             "FROM boards b "
             "LEFT JOIN board_sessions s ON s.board_id = b.board_id AND s.expires_at > now() "
-            "WHERE b.board_code = ANY(%s) ORDER BY b.board_code",
-            (shown,),
+            "WHERE b.is_enabled OR %s ORDER BY b.board_code",
+            (user.is_admin,),
         ).fetchall()
         waits = {} if user.is_admin else cooldowns(conn, user.user_id)
     result = []
-    for board_id, code, available, holder, seconds_left in rows:
-        enabled = listed.get(code, False)
+    for board_id, code, available, holder, seconds_left, enabled, url, chip in rows:
+        chip = chip or DEFAULT_CHIP
         if not enabled:
             state = "disabled"
-        elif not available or code not in hosts:
+        elif not available or board_error(code, url, chip, keys):
             state = "unavailable"
         elif holder is None:
             state = "free"
@@ -355,8 +315,8 @@ def list_boards(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
             "seconds_left": seconds_left if state in ("busy", "mine") else None,
             # через сколько секунд мне можно снова занять эту плату (после своего сеанса)
             "cooldown_seconds": waits.get(board_id),
-            "chip": board_chip(entries.get(code)),
-            "family": family(board_chip(entries.get(code))),
+            "chip": chip,
+            "family": family(chip),
         })
     return result
 
@@ -399,18 +359,16 @@ def open_board_session(board_code: BoardCode, user: CurrentUser = Depends(get_cu
     """
     with db() as conn:
         # Блокировка строки платы: подключения к одной плате идут строго по очереди
-        entry = all_hosts().get(board_code)
-        enabled = bool(entry and entry["is_enabled"])
-        if entry is None or (not enabled and not user.is_admin):
-            raise HTTPException(404, "Плата не найдена")
-        ensure_boards(conn, [board_code])
-        board_id, available = conn.execute(
-            "SELECT board_id, is_available FROM boards WHERE board_code = %s FOR UPDATE",
+        row = conn.execute(
+            "SELECT board_id, is_available, is_enabled, agent_url, chip FROM boards WHERE board_code = %s FOR UPDATE",
             (board_code,),
         ).fetchone()
+        if row is None or (not row[2] and not user.is_admin):
+            raise HTTPException(404, "Плата не найдена")
+        board_id, available, enabled, url, chip = row
         if not enabled:
             raise HTTPException(409, "Плата отключена администратором")
-        if not available or board_code not in configured_hosts():
+        if not available or board_error(board_code, url, chip, agent_tokens()):
             raise HTTPException(503, "Плата временно недоступна.")
 
         expired = conn.execute(
@@ -515,21 +473,21 @@ def close_board_session(board_code: BoardCode, user: CurrentUser = Depends(get_c
 
 def get_target(session_id: SessionIdHeader = None, user: CurrentUser = Depends(get_current_user)) -> dict:
     """Сеанс из заголовка B-Session-Id принадлежит пользователю и не истёк;
-    плата включена, доступна и описана в hosts.json (url и токен агента)."""
+    плата включена, доступна, агент привязан (адрес в базе, ключ в hosts.json)."""
     if session_id is None:
         raise HTTPException(401, "Нет id сеанса подключения")
     with db() as conn:
         row = conn.execute(
-            "SELECT b.board_id, b.board_code, b.is_available FROM board_sessions s "
-            "JOIN boards b ON b.board_id = s.board_id "
+            "SELECT b.board_id, b.board_code, b.is_available, b.is_enabled, b.agent_url, b.chip "
+            "FROM board_sessions s JOIN boards b ON b.board_id = s.board_id "
             "WHERE s.board_session_id = %s AND s.user_id = %s AND s.expires_at > now()",
             (session_id, user.user_id),
         ).fetchone()
     if row is None:
         raise HTTPException(401, "Сеанс подключения недействителен или истёк")
-    board_id, board_code, available = row
-    host = configured_hosts().get(board_code)
-    if host is None or not host["is_enabled"]:
+    board_id, board_code, available, enabled, url, chip = row
+    keys = agent_tokens()
+    if not enabled or board_error(board_code, url, chip, keys):
         raise HTTPException(404, "Плата не найдена")
     if not available:
         raise HTTPException(503, "Плата временно недоступна.")
@@ -537,9 +495,9 @@ def get_target(session_id: SessionIdHeader = None, user: CurrentUser = Depends(g
         "board_id": board_id,
         "board_session_id": session_id,
         "board_code": board_code,
-        "url": host["board_url"].rstrip("/"),
-        "token": host["board_token"],
-        "chip": board_chip(host),
+        "url": url.rstrip("/"),
+        "token": keys[board_code],
+        "chip": chip or DEFAULT_CHIP,
     }
 
 
@@ -645,7 +603,7 @@ async def create_job(request: Request, user: CurrentUser = Depends(get_current_u
             raise HTTPException(400, "Файл не содержит данных.")
         if len(content) > MAX_FILE_SIZE:
             raise HTTPException(413, "Размер файла превышает 50 МБ.")
-        mismatch = sof_mismatch(content, board_chip(target))
+        mismatch = sof_mismatch(content, target["chip"])
         if mismatch:
             raise HTTPException(400, mismatch)
     finally:
@@ -882,9 +840,9 @@ def check_boards():
     """Опрос агентов (GET /check). После BOARD_HEALTH_FAILURE_LIMIT неудач подряд плата
     становится недоступной, а сеанс на ней завершается."""
     try:
-        hosts = load_hosts()
-    except FileNotFoundError:
-        log.warning("Файл адресов плат отсутствует: %s", HOSTS_FILE)
+        hosts = load_hosts()   # только платы с адресом и ключом агента
+    except READ_ERRORS:
+        log.exception("Платы не опрошены: база или %s недоступны", HOSTS_FILE)
         return
     with connect() as conn:
         in_session = {code for (code,) in conn.execute(

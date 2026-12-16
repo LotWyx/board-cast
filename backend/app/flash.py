@@ -46,7 +46,7 @@ def _load(job_id: str):
     if row is None:
         return None
     payload, board_code = row
-    # включена ли плата — решает hosts.json
+    # включена ли плата и привязан ли агент — база и ключи (app/hosts.py)
     return payload, board_code, bool(load_hosts().get(board_code, {}).get("is_enabled"))
 
 

@@ -53,7 +53,7 @@ services:
       # Код с компьютера виден в контейнере, пересобирать образ после правок не нужно
       - ./backend/app:/code/app
       - ./backend/tests:/code/tests
-      # backend пишет hosts.json: администратор добавляет, включает и отключает платы с сайта
+      # backend пишет hosts.json (ключи агентов), когда администратор добавляет или удаляет плату
       - ./backend/board-config:/board-config
       - firmware:/data/firmware
     networks: [default, redis_private]

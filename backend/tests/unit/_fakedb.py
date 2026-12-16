@@ -69,17 +69,27 @@ _HOSTS_DIR = tempfile.TemporaryDirectory(prefix="boardcast-test-hosts-")
 
 
 def use_hosts(monkeypatch, boards: dict[str, dict]) -> Path:
-    """Настоящий hosts.json во временной папке: код → {url, token, enabled}. Возвращает путь —
-    по нему тест проверяет, что записал сайт."""
+    """Платы теста: код → {url, token, enabled, chip}. Ключи (token) — в настоящий hosts.json
+    во временной папке; адрес, enabled и chip — «строки boards» для app.hosts.read() (через неё
+    платы читают опрос, камера и прошивка; маршруты сайта читают boards сами — через FakeConn,
+    см. board_cols). Возвращает путь к файлу ключей."""
     from app import hosts
 
     path = Path(tempfile.mkdtemp(dir=_HOSTS_DIR.name)) / "hosts.json"
-    path.write_text(json.dumps(boards), encoding="utf-8")
+    path.write_text(json.dumps({code: e["token"] for code, e in boards.items() if e.get("token")}), encoding="utf-8")
     monkeypatch.setattr(hosts, "HOSTS_FILE", path)
+    monkeypatch.setattr(hosts, "_board_rows", lambda: [
+        (code, e.get("url"), e.get("enabled", True), e.get("chip")) for code, e in sorted(boards.items())
+    ])
     hosts._cache.update(key=None, value=None)
     return path
 
 
+def board_cols(boards: dict[str, dict], code: str) -> tuple:
+    """Колонки boards (is_enabled, agent_url, chip) платы из описания теста."""
+    e = boards[code]
+    return e.get("enabled", True), e.get("url"), e.get("chip")
+
+
 def hosts_on_disk(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
-

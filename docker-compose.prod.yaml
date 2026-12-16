@@ -15,7 +15,7 @@ services:
     expose:
       - "${APP_PORT}"
     volumes: !override
-      # backend пишет hosts.json: администратор добавляет, включает и отключает платы с сайта
+      # backend пишет hosts.json (ключи агентов), когда администратор добавляет или удаляет плату
       - ./backend/board-config:/board-config
       - firmware:/data/firmware
     restart: unless-stopped

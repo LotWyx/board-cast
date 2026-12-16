@@ -17,21 +17,18 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app import hosts as hosts_file
-from app.chips import DEFAULT_CHIP, board_chip, family, normalize_chip
+from app.chips import DEFAULT_CHIP, family, normalize_chip
 from app.deps import CurrentUser, require_admin
 from app.emails import search_login
-from app.pairing import PairError, normalize_code, pair_agent
+from app.pairing import PairError, normalize_code
+from app.pairing import add_board as pair_and_add
 from app.routes.board_dialog import (
     ACTIVE_STATUSES,
     HOSTS_FILE,
     READ_ERRORS,
-    agent_address,
-    all_hosts,
-    configured_hosts,
+    agent_tokens,
     db,
     delete_board_session,
-    ensure_boards,
-    host_errors,
     relay_video,
 )
 
@@ -62,6 +59,7 @@ def _like(q: str | None) -> str | None:
 
 BOARDS_SQL = """
 SELECT b.board_id, b.board_code, b.is_available, b.failed_checks, b.last_checked_at,
+       b.agent_url, b.is_enabled, b.chip,
        s.board_session_id, s.created_at, s.ends_at, s.expires_at, s.last_activity_at,
        u.user_id, u.login, u.full_name,
        j.job_id, j.status_id, j.payload_json->>'filename', j.payload_json->>'created_at'
@@ -69,49 +67,50 @@ FROM boards b
 LEFT JOIN board_sessions s ON s.board_id = b.board_id AND s.expires_at > now()
 LEFT JOIN users u ON u.user_id = s.user_id
 LEFT JOIN jobs j ON j.board_session_id = s.board_session_id AND j.status_id = ANY(%(active)s)
-WHERE b.board_code = ANY(%(codes)s) AND (%(board_id)s::int IS NULL OR b.board_id = %(board_id)s)
+WHERE %(board_id)s::int IS NULL OR b.board_id = %(board_id)s
 ORDER BY b.board_code
 """
 
 
 def _boards(conn, board_id: int | None = None) -> list[dict]:
-    """Платы из hosts.json (и с ошибками — их видно администратору) с состоянием из базы."""
-    listed = all_hosts()
-    hosts = configured_hosts()
-    errors = host_errors()
-    ensure_boards(conn, listed)
-    params = {"board_id": board_id, "codes": list(listed), "active": list(ACTIVE_STATUSES)}
+    """Все платы из базы с состоянием: связь, сеанс, прошивка; ошибка настройки — если
+    плату нельзя использовать (например, нет ключа агента в hosts.json)."""
+    keys = agent_tokens()
+    params = {"board_id": board_id, "active": list(ACTIVE_STATUSES)}
     result = []
     for r in conn.execute(BOARDS_SQL, params).fetchall():
-        host = hosts.get(r[1])
-        entry = listed.get(r[1])
+        (bid, code, available, failed_checks, checked_at, url, enabled, chip,
+         session_id, started, ends, expires, activity, user_id, login, full_name,
+         job_id, job_status, filename, job_created) = r
+        error = hosts_file.board_error(code, url, chip, keys)
         session = None
-        if r[5] is not None:
+        if session_id is not None:
             session = {
-                "board_session_id": r[5],
-                "started_at": r[6],
-                "ends_at": r[7],
-                "expires_at": r[8],
-                "last_activity_at": r[9],
-                "user": _person(r[10], r[11], r[12]),
+                "board_session_id": session_id,
+                "started_at": started,
+                "ends_at": ends,
+                "expires_at": expires,
+                "last_activity_at": activity,
+                "user": _person(user_id, login, full_name),
             }
         flash = None
-        if r[13] is not None:
-            flash = {"job_id": str(r[13]), "status": "queued" if r[14] == 0 else "processing",
-                     "filename": r[15], "created_at": r[16]}
+        if job_id is not None:
+            flash = {"job_id": str(job_id), "status": "queued" if job_status == 0 else "processing",
+                     "filename": filename, "created_at": job_created}
+        chip = chip or DEFAULT_CHIP
         result.append({
-            "board_id": r[0],
-            "board_code": r[1],
-            "is_enabled": bool(entry and entry["is_enabled"]),
-            "is_available": r[2],
-            "configured": host is not None,
-            # повторяющийся код или адрес агента в hosts.json — плата не используется
-            "config_error": errors.get(r[1]),
-            "agent_url": entry["board_url"] if entry else None,
-            "chip": board_chip(entry),
-            "family": family(board_chip(entry)),
-            "failed_checks": r[3],
-            "last_checked_at": r[4],
+            "board_id": bid,
+            "board_code": code,
+            "is_enabled": enabled,
+            "is_available": available,
+            "configured": error is None,
+            # почему плату нельзя использовать (агент не привязан и т. п.)
+            "config_error": error,
+            "agent_url": url,
+            "chip": chip,
+            "family": family(chip),
+            "failed_checks": failed_checks,
+            "last_checked_at": checked_at,
             "session": session,
             "flash": flash,
         })
@@ -126,10 +125,15 @@ def _board(conn, board_id: int) -> dict:
 
 
 def _agent(board: dict) -> tuple[str, dict]:
-    host = configured_hosts().get(board["board_code"])
-    if host is None:
-        raise HTTPException(409, "Плата не описана в hosts.json")
-    return host["board_url"].rstrip("/"), {"Authorization": f"Bearer {host['board_token']}"}
+    url, token = _agent_url_token(board)
+    return url, {"Authorization": f"Bearer {token}"}
+
+
+def _agent_url_token(board: dict) -> tuple[str, str]:
+    """Адрес и ключ агента платы; 409 — плату нельзя использовать (нет ключа и т. п.)."""
+    if board["config_error"]:
+        raise HTTPException(409, board["config_error"])
+    return board["agent_url"].rstrip("/"), agent_tokens()[board["board_code"]]
 
 
 def _end_sessions(conn, reason: str, admin_id: int, board_id: int | None = None) -> int:
@@ -152,21 +156,10 @@ def admin_boards(admin: CurrentUser = Depends(require_admin)) -> list[dict]:
 
 
 def _code_of(conn, board_id: int) -> str:
-    row = conn.execute("SELECT board_code FROM boards WHERE board_id = %s", (board_id,)).fetchone()
-    if row is None or row[0] not in all_hosts():
+    row = conn.execute("SELECT board_code FROM boards WHERE board_id = %s FOR UPDATE", (board_id,)).fetchone()
+    if row is None:
         raise HTTPException(404, "Плата не найдена")
     return row[0]
-
-
-def _write_hosts(change) -> None:
-    try:
-        with hosts_file.editing() as data:
-            change(data)
-    except HTTPException:
-        raise
-    except READ_ERRORS:
-        log.exception("Не удалось изменить %s", HOSTS_FILE)
-        raise HTTPException(503, f"Не удалось изменить {HOSTS_FILE.name}")
 
 
 class BoardUpdate(BaseModel):
@@ -175,14 +168,10 @@ class BoardUpdate(BaseModel):
 
 @router.patch("/boards/{board_id}")
 def update_board(board_id: Pk, data: BoardUpdate, admin: CurrentUser = Depends(require_admin)) -> dict:
-    """Включить или отключить плату — в hosts.json. Отключение завершает текущий сеанс."""
+    """Включить или отключить плату. Отключение завершает текущий сеанс."""
     with db() as conn:
-        code = _code_of(conn, board_id)
-
-        def change(hosts: dict) -> None:
-            hosts[code]["enabled"] = data.is_enabled
-
-        _write_hosts(change)
+        _code_of(conn, board_id)
+        conn.execute("UPDATE boards SET is_enabled = %s WHERE board_id = %s", (data.is_enabled, board_id))
         if not data.is_enabled:
             _end_sessions(conn, "board_disabled", admin.user_id, board_id)
         return _board(conn, board_id)
@@ -190,44 +179,33 @@ def update_board(board_id: Pk, data: BoardUpdate, admin: CurrentUser = Depends(r
 
 @router.delete("/boards/{board_id}", status_code=204)
 def delete_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> None:
-    """Удалить плату из hosts.json. Текущий сеанс завершается; журнал подключений сохраняется."""
+    """Удалить плату и её ключ. Текущий сеанс завершается; журнал подключений сохраняется."""
     with db() as conn:
         code = _code_of(conn, board_id)
-        _write_hosts(lambda hosts: hosts.pop(code, None))
         _end_sessions(conn, "board_deleted", admin.user_id, board_id)
         conn.execute("DELETE FROM boards WHERE board_id = %s", (board_id,))
+    # ключ — после удаления из базы: не удалится — останется лишний ключ, он не используется
+    try:
+        hosts_file.drop_token(code)
+    except READ_ERRORS:
+        log.exception("Плата %s удалена, но ключ из %s не удалён", code, HOSTS_FILE)
 
 
 @router.post("/boards/disable-all")
 def disable_all_boards(admin: CurrentUser = Depends(require_admin)) -> dict:
-    """Отключить все платы разом (в hosts.json); все текущие сеансы завершаются."""
-    changed: list[str] = []
-
-    def change(hosts: dict) -> None:
-        for code, entry in hosts.items():
-            if entry["enabled"]:
-                entry["enabled"] = False
-                changed.append(code)
-
-    _write_hosts(change)
+    """Отключить все платы разом; все текущие сеансы завершаются."""
     with db() as conn:
+        changed = conn.execute("UPDATE boards SET is_enabled = false WHERE is_enabled").rowcount
         ended = _end_sessions(conn, "board_disabled", admin.user_id)
-    return {"disabled": len(changed), "sessions_ended": ended}
+    return {"disabled": changed, "sessions_ended": ended}
 
 
 @router.post("/boards/enable-all")
 def enable_all_boards(admin: CurrentUser = Depends(require_admin)) -> dict:
-    """Включить все платы (в hosts.json)."""
-    changed: list[str] = []
-
-    def change(hosts: dict) -> None:
-        for code, entry in hosts.items():
-            if not entry["enabled"]:
-                entry["enabled"] = True
-                changed.append(code)
-
-    _write_hosts(change)
-    return {"enabled": len(changed)}
+    """Включить все платы."""
+    with db() as conn:
+        changed = conn.execute("UPDATE boards SET is_enabled = true WHERE NOT is_enabled").rowcount
+    return {"enabled": changed}
 
 
 class BoardCreate(BaseModel):
@@ -258,30 +236,17 @@ class BoardCreate(BaseModel):
 
 @router.post("/boards", status_code=201)
 def add_board(data: BoardCreate, admin: CurrentUser = Depends(require_admin)) -> dict:
-    """Добавить плату: привязать агента по коду с экрана стенда и записать в hosts.json.
-
-    Сервер создаёт ключ и передаёт его агенту; в файл плата попадает, только если агент
-    ключ принял. Файл заблокирован на время привязки — две записи не разойдутся.
-    """
-    address = agent_address(data.board_url)
-
-    def change(hosts: dict) -> None:
-        if data.board_code in hosts:
-            raise HTTPException(409, f"Плата {data.board_code} уже есть.")
-        same = sorted(code for code, entry in hosts.items() if agent_address(entry["url"]) == address)
-        if same:
-            raise HTTPException(409, f"Этот адрес агента уже у {', '.join(same)}.")
+    """Добавить плату: привязать агента по коду с экрана стенда. Плата — в базу, ключ,
+    который создал сервер, — в hosts.json; плата появляется, только если агент ключ принял."""
+    with db() as conn:
         try:
-            token = pair_agent(data.board_url, data.pair_code)
+            board_id = pair_and_add(conn, data.board_code, data.board_url, data.pair_code, data.chip or DEFAULT_CHIP)
         except PairError as e:
             raise HTTPException(e.status, e.message) from None
-        hosts[data.board_code] = {"url": data.board_url, "token": token, "enabled": True, "chip": data.chip or DEFAULT_CHIP}
-
-    _write_hosts(change)
-    log.info("Администратор %s добавил плату %s (%s)", admin.user_id, data.board_code, data.board_url)
-    with db() as conn:
-        ensure_boards(conn, [data.board_code])
-        board_id = conn.execute("SELECT board_id FROM boards WHERE board_code = %s", (data.board_code,)).fetchone()[0]
+        except READ_ERRORS:
+            log.exception("Не удалось записать ключ в %s", HOSTS_FILE)
+            raise HTTPException(503, f"Не удалось записать ключ в {HOSTS_FILE.name}") from None
+        log.info("Администратор %s добавил плату %s (%s)", admin.user_id, data.board_code, data.board_url)
         return _board(conn, board_id)
 
 
@@ -313,7 +278,7 @@ def check_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> di
         return {"ok": False, "error": "Компьютер стенда недоступен"}
     latency_ms = round((time.monotonic() - started) * 1000)
     if resp.status_code in (401, 403):
-        return {"ok": False, "latency_ms": latency_ms, "error": "Агент отклонил токен из hosts.json"}
+        return {"ok": False, "latency_ms": latency_ms, "error": "Агент отклонил ключ из hosts.json"}
     try:
         data = resp.json()
     except ValueError:
@@ -367,13 +332,17 @@ async def board_video(board_id: Pk,
 
 
 def _agent_of(board_id: int) -> tuple[str, str]:
-    """Адрес и ключ агента платы (из hosts.json)."""
+    """Адрес и ключ агента платы."""
     with db() as conn:
-        code = _code_of(conn, board_id)
-    host = configured_hosts().get(code)
-    if host is None:
-        raise HTTPException(409, "Плата не описана в hosts.json")
-    return host["board_url"], host["board_token"]
+        row = conn.execute("SELECT board_code, agent_url, chip FROM boards WHERE board_id = %s", (board_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Плата не найдена")
+    code, url, chip = row
+    keys = agent_tokens()
+    error = hosts_file.board_error(code, url, chip, keys)
+    if error:
+        raise HTTPException(409, error)
+    return url.rstrip("/"), keys[code]
 
 
 # ---------- Журнал подключений ----------

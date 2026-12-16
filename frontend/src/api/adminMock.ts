@@ -207,7 +207,7 @@ export const mockAdmin: AdminApi = {
   async checkBoard(boardId) {
     await delay(700);
     const board = findBoard(boardId);
-    if (!board.configured) throw new ApiError('conflict', 'Стенд не описан в hosts.json');
+    if (!board.configured) throw new ApiError('conflict', 'Агент не привязан: нет ключа в hosts.json');
     if (board.id === 4) return { ok: false, error: 'Компьютер стенда недоступен' };
     board.available = true;
     board.failedChecks = 0;

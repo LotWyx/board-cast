@@ -8,6 +8,7 @@ __pycache__/
 venv/
 backend/board-config/hosts.json
 backend/board-config/hosts.json.lock
+backend/board-config/hosts.json.bak*
 backend/board-config/.hosts-*.json
 
 # Frontend
