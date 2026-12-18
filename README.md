@@ -185,7 +185,16 @@
 Агент `integration_FGPA` ставится на каждый компьютер, к которому подключена
 плата. PostgreSQL и код backend ему не нужны.
 
-- **Windows.** Установите Quartus и драйвер USB-Blaster. В PowerShell из
+- **Windows, установщик.** Установите Quartus Prime Programmer и драйвер USB-Blaster, затем
+  `boardcast-agent-setup-<версия>.exe` из релизов GitHub. Установщик спросит порт, IP сервера
+  (порт в брандмауэре откроется только для него; пусто — для всей локальной сети), кабель и
+  камеру, сам найдёт `quartus_pgm.exe`. Агент запускается при входе в Windows без окна; пока он не
+  привязан, открывает в браузере страницу с кодом привязки (её же — Пуск → «Агент BoardCast»).
+  Настройки — `%ProgramData%\BoardCast\Agent\agent.env`, там же ключ и журнал `agent-<порт>.log`.
+  Без вопросов, например на все компьютеры класса: `/VERYSILENT /SUPPRESSMSGBOXES /SERVER=<IP>`
+  (ещё `/PORT=`, `/CABLE=`, `/CAMERA=`, `/QUARTUS=`). Установщик собирает GitHub Actions
+  (`.github/workflows/agent-windows.yml`) по тегу `agent-v<версия>` или вручную (Actions → Run workflow).
+- **Windows вручную.** Установите Quartus и драйвер USB-Blaster. В PowerShell из
   `integration_FGPA` выполните `py -3.12 -m pip install -r requirements.txt`,
   задайте `$env:QUARTUS_PGM` полным путём до `quartus_pgm.exe`,
   запустите `py -3.12 main.py`. Камера — `$env:CAMERA_INDEX` (0 — первая, по умолчанию;

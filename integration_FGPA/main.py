@@ -7,6 +7,11 @@
 Пока ключа нет, агент печатает в консоль шестизначный код привязки. Администратор вводит
 его на сайте («Добавить стенд»), сервер передаёт агенту новый ключ (POST /pair), агент
 сохраняет его в файл. Привязать заново: python main.py --unpair (удаляет ключ).
+--open — если ключа нет, открыть в браузере локальную страницу с кодом (нужен LOCAL_UI=1).
+
+Установщик для Windows (windows/installer.iss) ставит агента как boardcast-agent.exe без
+консоли. Настройки — в %ProgramData%\\BoardCast\\Agent\\agent.env (строки KEY=VALUE, переменные
+окружения важнее), там же ключ и журнал agent-<порт>.log.
 
 Несколько плат на одном компьютере — по агенту на плату: у каждого свой AGENT_PORT,
 CABLE (кабель USB-Blaster), камера и QUARTUS_PGM. Ключ у каждого свой: agent-token,
@@ -31,6 +36,7 @@ import tempfile
 import threading
 import time
 import uuid
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -43,11 +49,44 @@ try:
 except ImportError:
     cv2 = None
 
+# Собран PyInstaller (установщик для Windows): файлы программы — в sys._MEIPASS
+FROZEN = getattr(sys, "frozen", False)
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+
+
+def default_data_dir() -> Path:
+    """Где ключ, настройки и журнал: рядом с main.py, у установленного в Windows агента — в ProgramData."""
+    if FROZEN and sys.platform == "win32":
+        return Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "BoardCast" / "Agent"
+    return Path(sys.executable).parent if FROZEN else Path(__file__).parent
+
+
+def load_env_file(path: Path) -> None:
+    """Настройки из файла: строки KEY=VALUE, # — комментарий. Переменные окружения важнее файла."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        key, eq, value = line.strip().partition("=")
+        if not eq or not key or key.startswith("#"):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key.strip(), value)
+
+
+AGENT_DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR") or default_data_dir())
+# Файл настроек: AGENT_CONFIG или agent.env в AGENT_DATA_DIR (только у собранного exe)
+AGENT_CONFIG = os.environ.get("AGENT_CONFIG") or (str(AGENT_DATA_DIR / "agent.env") if FROZEN else "")
+if AGENT_CONFIG:
+    load_env_file(Path(AGENT_CONFIG))
+
 DEFAULT_PORT = 9000
 PORT = int(os.environ.get("AGENT_PORT", str(DEFAULT_PORT)))
 # Ключ, которым backend подписывает запросы. Задан в AGENT_TOKEN — привязка по коду выключена.
 # Файл ключа свой у каждого агента на компьютере: agent-token (порт 9000), agent-token-9001 и т. д.
-AGENT_DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR") or Path(__file__).parent)
 AGENT_TOKEN_FILE = Path(
     os.environ.get("AGENT_TOKEN_FILE")
     or AGENT_DATA_DIR / ("agent-token" if PORT == DEFAULT_PORT else f"agent-token-{PORT}")
@@ -78,7 +117,11 @@ LOCAL_UI = os.environ.get("LOCAL_UI", "0") == "1"
 # обычно копят и отдают пачками, а в терминал — сразу по строке. 0 — писать в файл, как в Windows.
 QUARTUS_PTY = os.name == "posix" and os.environ.get("QUARTUS_PTY", "1").strip() not in ("0", "false", "no", "")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")   # цвета и управление курсором, если программа решит их слать
-HTML = Path(__file__).parent / "index.html"
+HTML = BUNDLE_DIR / "index.html"
+OPEN_PAGE = "--open" in sys.argv[1:]
+# Windows: quartus_pgm — консольная программа, без этого флага у агента без консоли
+# на каждый запуск всплывало бы чёрное окно
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
 
 class CameraStream:
@@ -344,6 +387,9 @@ def save_token(token: str) -> None:
 @asynccontextmanager
 async def lifespan(_app):
     load_token()
+    if OPEN_PAGE and pair_code and LOCAL_UI:
+        # сервер начнёт принимать запросы чуть позже, чем закончится lifespan
+        threading.Timer(1.5, webbrowser.open, [f"http://localhost:{PORT}/"]).start()
     if camera.enabled:
         threading.Thread(target=camera.watch, daemon=True).start()
     yield
@@ -382,7 +428,7 @@ def require_token_or_local(request: Request, authorization: str | None = Header(
 def run(args):
     try:
         r = subprocess.run([QUARTUS, *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=TIMEOUT)
+                           encoding="utf-8", errors="replace", timeout=TIMEOUT, **NO_WINDOW)
         return r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return -1, "Превышено время ожидания quartus_pgm"
@@ -501,7 +547,7 @@ def _run_file(cmd, workdir, emit, timeout, track):
 
     with open(log_path, "wb") as log_file:
         try:
-            p = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, cwd=workdir)
+            p = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, cwd=workdir, **NO_WINDOW)
         except Exception as e:
             emit(str(e))
             return -1, str(e), False
@@ -852,11 +898,28 @@ def index(request: Request):
     return FileResponse(HTML)
 
 
+LOG_LIMIT = 1024 * 1024   # журнал больше этого при запуске начинается заново
+
+
+def log_to_file() -> None:
+    """У exe без консоли (Windows) нет stdout и stderr: вывод — в agent-<порт>.log."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    AGENT_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    path = AGENT_DATA_DIR / f"agent-{PORT}.log"
+    big = path.exists() and path.stat().st_size > LOG_LIMIT
+    log = open(path, "w" if big else "a", encoding="utf-8", errors="replace", buffering=1)  # noqa: SIM115
+    sys.stdout = sys.stderr = log
+    print(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} агент запущен, порт {PORT}", flush=True)
+
+
 if __name__ == "__main__":
+    log_to_file()
     if "--unpair" in sys.argv[1:]:
         AGENT_TOKEN_FILE.unlink(missing_ok=True)
         print(f"Ключ удалён ({AGENT_TOKEN_FILE}). При запуске агент покажет новый код привязки.")
         if os.environ.get("AGENT_TOKEN"):
             print("Внимание: задан AGENT_TOKEN — пока он задан, привязка по коду не работает.")
         sys.exit(0)
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
+    # журнал запросов (backend проверяет стенд каждые 30 с) не нужен в файле установленного агента
+    uvicorn.run(app, host="0.0.0.0", port=PORT, access_log=not FROZEN)

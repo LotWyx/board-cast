@@ -1,0 +1,3 @@
+# installer.iss — UTF-8 с BOM, иначе Inno Setup прочитает русский текст как ANSI
+[installer.iss]
+charset = utf-8-bom

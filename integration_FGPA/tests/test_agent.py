@@ -451,3 +451,79 @@ def test_token_file_per_port(tmp_path, port, name):
         cwd=Path(main.__file__).parent, env=env, capture_output=True, text=True, check=True,
     ).stdout.strip()
     assert Path(out) == tmp_path / name
+
+
+# ---------- Установщик для Windows: файл настроек, журнал, страница с кодом ----------
+
+def test_env_file_settings(tmp_path, monkeypatch):
+    """agent.env: KEY=VALUE, комментарии, кавычки, BOM; переменная окружения важнее файла."""
+    cfg = tmp_path / "agent.env"
+    cfg.write_text(
+        "\ufeff# настройки\nAGENT_PORT=9001\nQUARTUS_PGM=C:\\intelFPGA\\21.1\\qprogrammer\\bin64\\quartus_pgm.exe\n"
+        'CABLE="USB-Blaster [USB-0]"\n\nnot a setting\nCAMERA_INDEX=0\n',
+        encoding="utf-8",
+    )
+    for key in ("AGENT_PORT", "QUARTUS_PGM", "CABLE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CAMERA_INDEX", "off")
+    main.load_env_file(cfg)
+    main.load_env_file(tmp_path / "missing.env")   # файла нет — ничего не делает
+    assert os.environ["AGENT_PORT"] == "9001"
+    assert os.environ["QUARTUS_PGM"] == r"C:\intelFPGA\21.1\qprogrammer\bin64\quartus_pgm.exe"
+    assert os.environ["CABLE"] == "USB-Blaster [USB-0]"
+    assert os.environ["CAMERA_INDEX"] == "off"
+
+
+def test_agent_reads_config_file(tmp_path):
+    """AGENT_CONFIG читается до остальных настроек: от порта зависит имя файла ключа."""
+    import subprocess
+    (tmp_path / "agent.env").write_text("AGENT_PORT=9002\nCABLE=USB-Blaster [USB-1]\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("AGENT_PORT", "CABLE", "AGENT_TOKEN_FILE")}
+    env |= {"AGENT_DATA_DIR": str(tmp_path), "AGENT_CONFIG": str(tmp_path / "agent.env")}
+    out = subprocess.run(
+        [sys.executable, "-c", "import main; print(main.PORT, main.CABLE, main.AGENT_TOKEN_FILE.name, sep='|')"],
+        cwd=Path(main.__file__).parent, env=env, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert out == "9002|USB-Blaster [USB-1]|agent-token-9002"
+
+
+def test_windowed_exe_logs_to_file(tmp_path, monkeypatch):
+    """Без консоли вывод идёт в agent-<порт>.log; слишком большой журнал начинается заново."""
+    monkeypatch.setattr(main, "AGENT_DATA_DIR", tmp_path)
+    monkeypatch.setattr(main, "LOG_LIMIT", 10)
+    log = tmp_path / f"agent-{main.PORT}.log"
+    log.write_text("старый журнал, длиннее лимита\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    main.log_to_file()
+    try:
+        print("строка агента")
+    finally:
+        sys.stdout.close()
+    text = log.read_text(encoding="utf-8")
+    assert "старый журнал" not in text and "агент запущен" in text and "строка агента" in text
+
+
+@pytest.mark.parametrize("token,opened", [(None, True), ("k" * 43, False)])
+def test_open_shows_pair_page_only_when_unpaired(tmp_path, monkeypatch, token, opened):
+    """--open: страница с кодом открывается, только пока агент не привязан."""
+    urls = []
+
+    class NowTimer:
+        def __init__(self, _delay, fn, args):
+            self.fn, self.args = fn, args
+
+        def start(self):
+            self.fn(*self.args)
+
+    monkeypatch.setattr(main, "AGENT_TOKEN", token)
+    monkeypatch.setattr(main, "AGENT_TOKEN_FILE", tmp_path / "agent-token")
+    monkeypatch.setattr(main, "camera", main.CameraStream(None))
+    monkeypatch.setattr(main, "OPEN_PAGE", True)
+    monkeypatch.setattr(main, "LOCAL_UI", True)
+    monkeypatch.setattr(main, "pair_code", None)
+    monkeypatch.setattr(main.threading, "Timer", NowTimer)
+    monkeypatch.setattr(main.webbrowser, "open", urls.append)
+    with TestClient(main.app):
+        pass
+    assert urls == ([f"http://localhost:{main.PORT}/"] if opened else [])

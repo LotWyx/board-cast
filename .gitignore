@@ -27,3 +27,7 @@ pnpm-debug.log*
 # ключ агента, полученный при привязке к серверу
 integration_FGPA/agent-token*
 integration_FGPA/data/
+
+# сборка агента для Windows (PyInstaller, Inno Setup)
+/dist/
+/build/

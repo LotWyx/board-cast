@@ -1,0 +1,87 @@
+# Установщик агента для Windows: PyInstaller → boardcast-agent.exe, Inno Setup → boardcast-agent-setup-<версия>.exe.
+# Тег agent-v1.2.3 — сборка и релиз на GitHub; вручную (Actions → Run workflow) — только артефакт сборки.
+name: Windows agent installer
+
+on:
+  push:
+    tags: ["agent-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  INNO_VERSION: "6.7.4"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build exe
+        run: |
+          python -m pip install -r integration_FGPA/requirements.txt -r integration_FGPA/windows/requirements-build.txt
+          pyinstaller --noconfirm --distpath dist --workpath build integration_FGPA/windows/boardcast-agent.spec
+
+      - name: Install Inno Setup
+        run: |
+          $tag = "is-" + $env:INNO_VERSION.Replace('.', '_')
+          $exe = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$env:INNO_VERSION.exe" -OutFile $exe
+          Start-Process $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/DIR=C:\inno' -Wait
+
+      - name: Build installer
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^agent-v', '' } else { "0.0.0-" + $env:GITHUB_SHA.Substring(0, 7) }
+          & C:\inno\ISCC.exe "/DAppVersion=$version" integration_FGPA\windows\installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      # Установка без вопросов → агент запущен и показывает код → удаление убирает агента и правило брандмауэра
+      - name: Smoke test
+        run: |
+          $setup = (Get-Item dist\boardcast-agent-setup-*.exe).FullName
+          # не -Wait: он ждёт и дочерние процессы, а установщик оставляет агента работать
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/PORT=9000', '/SERVER=10.0.0.5', '/CAMERA=off' -PassThru
+          $p.WaitForExit()
+          if ($p.ExitCode) { throw "установщик завершился с кодом $($p.ExitCode)" }
+          $data = "$env:ProgramData\BoardCast\Agent"
+          Get-Content "$data\agent.env"
+          if (-not (Select-String -Path "$data\agent.env" -Pattern '^AGENT_PORT=9000$' -Quiet)) { throw 'agent.env не записан' }
+          $rule = Get-NetFirewallRule -DisplayName 'BoardCast Agent' -ErrorAction Stop | Get-NetFirewallAddressFilter
+          if ($rule.RemoteAddress -ne '10.0.0.5') { throw "правило брандмауэра: $($rule.RemoteAddress)" }
+          $pair = $null
+          foreach ($i in 1..30) {
+            Start-Sleep 1
+            try { $pair = Invoke-RestMethod http://127.0.0.1:9000/pair; break } catch {}
+          }
+          Get-Content "$data\agent-9000.log" -ErrorAction SilentlyContinue
+          if (-not ($pair.code -match '^\d{6}$')) { throw 'агент не запустился или не показал код привязки' }
+          if ((Invoke-WebRequest http://127.0.0.1:9000/).StatusCode -ne 200) { throw 'нет локальной страницы' }
+          # деинсталлятор перезапускает себя из временной папки — ждём результата, а не процесса
+          Start-Process "${env:ProgramFiles}\BoardCast Agent\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          foreach ($i in 1..60) { Start-Sleep 1; if (-not (Test-Path "${env:ProgramFiles}\BoardCast Agent\unins000.exe")) { break } }
+          Start-Sleep 2
+          if (Get-Process boardcast-agent -ErrorAction SilentlyContinue) { throw 'агент не остановлен при удалении' }
+          if (Get-NetFirewallRule -DisplayName 'BoardCast Agent' -ErrorAction SilentlyContinue) { throw 'правило брандмауэра осталось' }
+          if (Test-Path $data) { throw 'папка настроек осталась' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boardcast-agent-setup
+          path: dist/boardcast-agent-setup-*.exe
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = (Get-Item dist\boardcast-agent-setup-*.exe).FullName
+          gh release create $env:GITHUB_REF_NAME $setup --title "Агент BoardCast $env:GITHUB_REF_NAME" --notes "Установщик агента для Windows. Перед установкой поставьте Quartus Prime Programmer и драйвер USB-Blaster."
