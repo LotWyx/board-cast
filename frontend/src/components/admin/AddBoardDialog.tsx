@@ -7,7 +7,7 @@ import { TextField } from '../ui/TextField';
 import { CHIP_RE, chipFamily, DEFAULT_CHIP } from '../../lib/chips';
 
 const CODE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
-const URL_RE = /^https?:\/\/[^\s/:]+(:\d{1,5})?(\/\S*)?$/;
+export const URL_RE = /^https?:\/\/[^\s/:]+(:\d{1,5})?(\/\S*)?$/;
 
 /** Следующий свободный код вида board-N */
 function nextCode(codes: string[]): string {

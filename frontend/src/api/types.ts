@@ -255,6 +255,8 @@ export interface AdminApi {
   boards(): Promise<AdminBoard[]>;
   /** Включить или отключить плату; отключение завершает сеанс на ней */
   setEnabled(boardId: number, enabled: boolean): Promise<AdminBoard>;
+  /** Поменять модель ПЛИС и (или) адрес агента; код платы не меняется — он связывает плату с ключом */
+  updateBoard(boardId: number, changes: { chip?: string; url?: string }): Promise<AdminBoard>;
   deleteBoard(boardId: number): Promise<void>;
   /** Отключить все платы разом; возвращает, сколько сеансов завершено */
   disableAll(): Promise<{ disabled: number; sessionsEnded: number }>;

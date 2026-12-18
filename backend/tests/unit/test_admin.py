@@ -389,3 +389,35 @@ def test_admin_video_camera_missing(monkeypatch):
 def test_admin_snapshot_polling_is_gone(monkeypatch):
     db(monkeypatch, handler=_code_handler)
     assert client.get("/admin/boards/1/camera.jpg", headers=BEARER).status_code == 404
+
+
+def _edit_handler(sql, params):
+    if sql.startswith("SELECT board_code FROM boards WHERE agent_address"):
+        return ("board-2",) if params[0] == "10.0.0.2:9000" else None
+    return _session_handler(sql, params)
+
+
+def test_edit_chip_and_agent_url(monkeypatch):
+    """Админ исправляет модель ПЛИС и адрес агента; ключ и сеанс не трогаются."""
+    conn = db(monkeypatch, handler=_edit_handler)
+    r = client.patch("/admin/boards/1", headers=BEARER,
+                     json={"chip": " ep3c25f324c6 ", "board_url": "http://10.0.0.7:9000/"})
+    assert r.status_code == 200
+    assert conn.ran("UPDATE boards SET chip")[0][1] == ("EP3C25F324C6", 1)
+    assert conn.ran("UPDATE boards SET agent_url")[0][1] == ("http://10.0.0.7:9000", "10.0.0.7:9000", 1)
+    assert not conn.ran("UPDATE boards SET is_enabled") and reasons(conn) == []
+    assert hosts_on_disk(conn.hosts_file) == {"board-1": "t"}
+
+
+def test_edit_agent_url_taken(monkeypatch):
+    conn = db(monkeypatch, handler=_edit_handler)
+    r = client.patch("/admin/boards/1", headers=BEARER, json={"board_url": "http://10.0.0.2:9000"})
+    assert r.status_code == 409 and "board-2" in r.json()["detail"]
+    assert not conn.ran("UPDATE")
+
+
+@pytest.mark.parametrize("body", [{}, {"chip": "Cyclone V"}, {"board_url": "10.0.0.7:9000"}, {"chip": ""}])
+def test_edit_rejects_bad_values(monkeypatch, body):
+    conn = db(monkeypatch, handler=_edit_handler)
+    assert client.patch("/admin/boards/1", headers=BEARER, json=body).status_code == 422
+    assert not conn.ran("UPDATE")

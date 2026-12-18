@@ -153,6 +153,8 @@ export const httpAdmin: AdminApi = {
 
   setEnabled: (boardId, enabled) => patchBoard(boardId, { is_enabled: enabled }),
 
+  updateBoard: (boardId, { chip, url }) => patchBoard(boardId, { chip, board_url: url }),
+
   async deleteBoard(boardId) {
     await call(`/admin/boards/${boardId}`, { method: 'DELETE' });
   },

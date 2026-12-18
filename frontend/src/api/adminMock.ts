@@ -168,6 +168,21 @@ export const mockAdmin: AdminApi = {
     return structuredClone(board);
   },
 
+  async updateBoard(boardId, { chip, url }) {
+    await delay(300);
+    const board = findBoard(boardId);
+    if (url !== undefined) {
+      const same = boards.find((b) => b.id !== boardId && b.agentUrl === url);
+      if (same) throw new ApiError('conflict', `Этот адрес агента уже у ${same.code}.`);
+      board.agentUrl = url;
+    }
+    if (chip !== undefined) {
+      board.chip = chip;
+      board.family = chipFamily(chip);
+    }
+    return structuredClone(board);
+  },
+
   async deleteBoard(boardId) {
     await delay(300);
     const board = findBoard(boardId);

@@ -14,7 +14,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+import psycopg
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app import hosts as hosts_file
 from app.chips import DEFAULT_CHIP, family, normalize_chip
@@ -162,18 +163,70 @@ def _code_of(conn, board_id: int) -> str:
     return row[0]
 
 
+def _agent_url(url: str) -> str:
+    url = url.strip().rstrip("/")
+    if not url.startswith(("http://", "https://")) or not hosts_file.agent_address(url).split(":")[0]:
+        raise ValueError("Адрес агента — вида http://10.0.0.11:9000")
+    return url
+
+
 class BoardUpdate(BaseModel):
-    is_enabled: bool
+    """Что поменять у платы; не переданное остаётся как было. Код платы не меняется:
+    он связывает плату в базе с её ключом в hosts.json."""
+    model_config = ConfigDict(extra="forbid")
+
+    is_enabled: bool | None = None
+    #: маркировка ПЛИС, например EP3C25F324C6 — по ней выбирается программатор
+    chip: str | None = Field(default=None, min_length=1, max_length=32)
+    #: новый адрес того же агента (например, у компьютера стенда сменился IP); ключ остаётся прежним
+    board_url: str | None = Field(default=None, min_length=8, max_length=200)
+
+    @field_validator("chip")
+    @classmethod
+    def _chip(cls, chip: str | None) -> str | None:
+        return None if chip is None else normalize_chip(chip)
+
+    @field_validator("board_url")
+    @classmethod
+    def _http(cls, url: str | None) -> str | None:
+        return None if url is None else _agent_url(url)
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.is_enabled is None and self.chip is None and self.board_url is None:
+            raise ValueError("Нечего менять")
+        return self
 
 
 @router.patch("/boards/{board_id}")
 def update_board(board_id: Pk, data: BoardUpdate, admin: CurrentUser = Depends(require_admin)) -> dict:
-    """Включить или отключить плату. Отключение завершает текущий сеанс."""
+    """Включить или отключить плату, поменять модель ПЛИС или адрес агента.
+    Отключение завершает текущий сеанс."""
     with db() as conn:
-        _code_of(conn, board_id)
-        conn.execute("UPDATE boards SET is_enabled = %s WHERE board_id = %s", (data.is_enabled, board_id))
-        if not data.is_enabled:
-            _end_sessions(conn, "board_disabled", admin.user_id, board_id)
+        code = _code_of(conn, board_id)
+        if data.chip is not None:
+            conn.execute("UPDATE boards SET chip = %s WHERE board_id = %s", (data.chip, board_id))
+        if data.board_url is not None:
+            address = hosts_file.agent_address(data.board_url)
+            same = conn.execute(
+                "SELECT board_code FROM boards WHERE agent_address = %s AND board_id <> %s", (address, board_id),
+            ).fetchone()
+            if same:
+                raise HTTPException(409, f"Этот адрес агента уже у {same[0]}.")
+            try:
+                conn.execute(
+                    "UPDATE boards SET agent_url = %s, agent_address = %s WHERE board_id = %s",
+                    (data.board_url, address, board_id),
+                )
+            except psycopg.errors.UniqueViolation:
+                raise HTTPException(409, "Этот адрес агента уже у другой платы.") from None
+        if data.is_enabled is not None:
+            conn.execute("UPDATE boards SET is_enabled = %s WHERE board_id = %s", (data.is_enabled, board_id))
+            if not data.is_enabled:
+                _end_sessions(conn, "board_disabled", admin.user_id, board_id)
+        if data.chip is not None or data.board_url is not None:
+            log.info("Администратор %s изменил плату %s: %s", admin.user_id, code,
+                     data.model_dump(exclude_none=True, exclude={"is_enabled"}))
         return _board(conn, board_id)
 
 
@@ -228,10 +281,7 @@ class BoardCreate(BaseModel):
     @field_validator("board_url")
     @classmethod
     def _http(cls, url: str) -> str:
-        url = url.strip().rstrip("/")
-        if not url.startswith(("http://", "https://")) or not hosts_file.agent_address(url).split(":")[0]:
-            raise ValueError("Адрес агента — вида http://10.0.0.11:9000")
-        return url
+        return _agent_url(url)
 
 
 @router.post("/boards", status_code=201)

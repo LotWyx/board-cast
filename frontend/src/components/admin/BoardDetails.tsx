@@ -11,6 +11,7 @@ import {
   LogOut,
   MoreHorizontal,
   OctagonX,
+  Pencil,
   Power,
   Plus,
   PowerOff,
@@ -28,6 +29,7 @@ import { useBoards } from '../../hooks/useBoards';
 import { IconButton } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { AddBoardDialog } from './AddBoardDialog';
+import { EditBoardDialog } from './EditBoardDialog';
 import { useToast } from '../ui/Toast';
 
 const flashLabel: Record<string, string> = { queued: 'ожидает прошивки', processing: 'выполняется прошивка' };
@@ -60,7 +62,7 @@ export function BoardsBulkMenu() {
 
   if (!admin) return null;
   const boards = admin.list;
-  const disabledCount = boards.filter((b) => !b.enabled).length;
+  const enabledCount = boards.filter((b) => b.enabled).length;
   const activeSessions = boards.filter((b) => b.session).length;
 
   const refresh = async () => {
@@ -88,11 +90,15 @@ export function BoardsBulkMenu() {
     await run(async () => {
       try {
         const { disabled, sessionsEnded } = await api.admin.disableAll();
-        toast({
-          tone: 'success',
-          title: `Отключено стендов: ${disabled}`,
-          description: sessionsEnded ? `Завершено сеансов: ${sessionsEnded}.` : 'Активных сеансов не было.',
-        });
+        toast(
+          disabled
+            ? {
+                tone: 'success',
+                title: `Отключено стендов: ${disabled}`,
+                description: sessionsEnded ? `Завершено сеансов: ${sessionsEnded}.` : 'Активных сеансов не было.',
+              }
+            : { tone: 'success', title: 'Все стенды уже отключены' },
+        );
       } catch (e) {
         toast({ tone: 'error', title: 'Не удалось отключить стенды', description: errorText(e) });
       }
@@ -128,23 +134,24 @@ export function BoardsBulkMenu() {
             >
               Добавить стенд
             </ActionRow>
-            {disabledCount > 0 && (
-              <ActionRow role="menuitem" icon={<Power className="size-[18px]" />} onClick={() => void enableAll()}>
-                Включить все стенды
-              </ActionRow>
-            )}
-            {/* только то, что можно сделать: всё отключено — пункта «Отключить» нет */}
-            {disabledCount < boards.length && (
-              <ActionRow
-                role="menuitem"
-                icon={<PowerOff className="size-[18px]" />}
-                onClick={() => {
-                  setOpen(false);
-                  setConfirmAll(true);
-                }}
-              >
-                Отключить все стенды
-              </ActionRow>
+            {/* оба пункта всегда: если менять нечего, сообщение скажет, что все уже включены или отключены */}
+            {boards.length > 0 && (
+              <>
+                <ActionRow role="menuitem" icon={<Power className="size-[18px]" />} onClick={() => void enableAll()}>
+                  Включить все стенды
+                </ActionRow>
+                <ActionRow
+                  role="menuitem"
+                  icon={<PowerOff className="size-[18px]" />}
+                  onClick={() => {
+                    if (enabledCount === 0) return void disableAll();
+                    setOpen(false);
+                    setConfirmAll(true);
+                  }}
+                >
+                  Отключить все стенды
+                </ActionRow>
+              </>
             )}
           </ActionGroup>
         </div>
@@ -187,6 +194,7 @@ export function BoardControls({ board, onClose }: { board: AdminBoard; onClose: 
   const [check, setCheck] = useState<AgentCheck | 'pending' | null>(null);
   const [camera, setCamera] = useState(false);
   const [confirm, setConfirm] = useState<'release' | 'abort' | 'disable' | null>(null);
+  const [editing, setEditing] = useState(false);
   const navigate = useNavigate();
   const session = board.session;
   const name = session ? session.user.fullName || session.user.login : '';
@@ -362,12 +370,27 @@ export function BoardControls({ board, onClose }: { board: AdminBoard; onClose: 
             Включить стенд
           </ActionRow>
         )}
+        <ActionRow icon={<Pencil className="size-[18px]" />} onClick={() => setEditing(true)}>
+          Изменить данные
+        </ActionRow>
         {/* переход на другую страницу — последним */}
         <ActionRow icon={<History className="size-[18px]" />} onClick={() => navigate(`/journal?board=${board.id}`)} chevron>
           История подключений
         </ActionRow>
       </ActionGroup>
 
+      {editing && (
+        <EditBoardDialog
+          board={board}
+          onClose={() => setEditing(false)}
+          onSaved={(saved) => {
+            setEditing(false);
+            admin.replace(saved);
+            toast({ tone: 'success', title: `Стенд ${board.uiId} изменён` });
+            void refresh();
+          }}
+        />
+      )}
       <ConfirmDialog
         open={confirm === 'release'}
         title={`Освободить стенд ${board.uiId}?`}
