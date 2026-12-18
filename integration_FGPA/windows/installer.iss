@@ -5,8 +5,9 @@
 ;   iscc /DAppVersion=1.0.0 integration_FGPA\windows\installer.iss
 ; Установщик — в dist\boardcast-agent-setup-<версия>.exe.
 ;
-; Что делает: спрашивает порт, IP сервера, кабель, камеру и путь к quartus_pgm.exe; пишет их в
-; %ProgramData%\BoardCast\Agent\agent.env; разрешает порт в брандмауэре только для сервера
+; Один стенд на компьютер: агент слушает порт 9000 и прошивает единственный подключённый USB-Blaster.
+; Что делает: спрашивает IP сервера, камеру и путь к quartus_pgm.exe; пишет их в
+; %ProgramData%\BoardCast\Agent\agent.env; разрешает порт 9000 в брандмауэре только для сервера
 ; (или для локальной сети); запускает агента при входе в Windows (ярлык в «Автозагрузке» —
 ; не служба: из служб Windows часто не даёт доступа к камере). Пока агент не привязан,
 ; при запуске он открывает в браузере страницу с кодом привязки.
@@ -14,7 +15,7 @@
 ;
 ; Без вопросов, например на все компьютеры класса (значения по умолчанию — в скобках):
 ;   boardcast-agent-setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /SERVER=192.168.0.10
-;     /PORT=9000 /CABLE="USB-Blaster [USB-0]" /CAMERA=0 /QUARTUS="C:\...\quartus_pgm.exe" (найдётся сам)
+;     /CAMERA=0 /QUARTUS="C:\...\quartus_pgm.exe" (найдётся сам)
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -22,6 +23,7 @@
 #define AppExe "boardcast-agent.exe"
 #define DataDir "{commonappdata}\BoardCast\Agent"
 #define FirewallRule "BoardCast Agent"
+#define AgentPort "9000"
 
 [Setup]
 AppId={{6F3C9A52-1D4B-4E8A-9C27-B0A5D1E4F803}
@@ -55,7 +57,7 @@ Source: "..\..\dist\boardcast-agent\*"; DestDir: "{app}"; Flags: ignoreversion r
 Name: "{#DataDir}"; Permissions: users-modify
 
 [INI]
-Filename: "{app}\agent-page.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://localhost:{code:AgentPort}/"
+Filename: "{app}\agent-page.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://localhost:{#AgentPort}/"
 
 [Icons]
 Name: "{commonstartup}\Агент BoardCast"; Filename: "{app}\{#AppExe}"; Parameters: "--open"
@@ -129,20 +131,15 @@ begin
     Result := 'D:\quartus\bin64\quartus_pgm.exe';
 end;
 
-function AgentPort(Param: String): String;
-begin
-  Result := Trim(SettingsPage.Values[0]);
-end;
-
 function ServerAddress: String;
 begin
-  Result := Trim(SettingsPage.Values[1]);
+  Result := Trim(SettingsPage.Values[0]);
   StringChangeEx(Result, ' ', '', True);
 end;
 
 function CameraValue: String;
 begin
-  Result := Lowercase(Trim(SettingsPage.Values[3]));
+  Result := Lowercase(Trim(SettingsPage.Values[1]));
   if Result = '' then
     Result := 'off';
 end;
@@ -158,17 +155,14 @@ end;
 procedure InitializeWizard;
 begin
   SettingsPage := CreateInputQueryPage(wpSelectDir,
-    'Настройки агента', 'Порт, сервер, программатор и камера',
-    'Если к компьютеру подключена одна плата, можно оставить значения по умолчанию. ' +
-    'Позже их можно поменять в файле agent.env (Пуск → Агент BoardCast → Настройки и журнал).');
-  SettingsPage.Add('Порт агента (9000; у второй платы на этом компьютере — другой):', False);
+    'Настройки агента', 'Сервер и камера',
+    'К компьютеру подключается одна плата: агент работает на порту {#AgentPort} и прошивает ' +
+    'единственный подключённый USB-Blaster. Настройки можно поменять позже в файле agent.env ' +
+    '(Пуск → Агент BoardCast → Настройки и журнал).');
   SettingsPage.Add('IP-адрес сервера BoardCast (пусто — принимать запросы со всей локальной сети):', False);
-  SettingsPage.Add('Кабель (пусто — единственный подключённый; иначе, например, USB-Blaster [USB-0]):', False);
   SettingsPage.Add('Камера: номер (0 — первая, 1 — вторая) или off, если камеры нет:', False);
-  SettingsPage.Values[0] := Setting('PORT', 'Port', '9000');
-  SettingsPage.Values[1] := Setting('SERVER', 'Server', '');
-  SettingsPage.Values[2] := Setting('CABLE', 'Cable', '');
-  SettingsPage.Values[3] := Setting('CAMERA', 'Camera', '0');
+  SettingsPage.Values[0] := Setting('SERVER', 'Server', '');
+  SettingsPage.Values[1] := Setting('CAMERA', 'Camera', '0');
 
   QuartusPage := CreateInputFilePage(SettingsPage.ID,
     'Quartus Programmer', 'Где находится quartus_pgm.exe',
@@ -183,9 +177,7 @@ end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
-  SetPreviousData(PreviousDataKey, 'Port', AgentPort(''));
   SetPreviousData(PreviousDataKey, 'Server', ServerAddress);
-  SetPreviousData(PreviousDataKey, 'Cable', Trim(SettingsPage.Values[2]));
   SetPreviousData(PreviousDataKey, 'Camera', CameraValue);
   SetPreviousData(PreviousDataKey, 'Quartus', Trim(QuartusPage.Values[0]));
 end;
@@ -201,19 +193,11 @@ begin
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
-var
-  Port: Integer;
 begin
   Result := True;
   if CurPageID = SettingsPage.ID then
   begin
-    Port := StrToIntDef(AgentPort(''), 0);
-    if (Port < 1024) or (Port > 65535) then
-    begin
-      SuppressibleMsgBox('Порт — число от 1024 до 65535, например 9000.', mbError, MB_OK, IDOK);
-      Result := False;
-    end
-    else if (CameraValue <> 'off') and not IsDigits(CameraValue) then
+    if (CameraValue <> 'off') and not IsDigits(CameraValue) then
     begin
       SuppressibleMsgBox('Камера — номер (0, 1, …) или off.', mbError, MB_OK, IDOK);
       Result := False;
@@ -241,15 +225,14 @@ procedure WriteConfig;
 var
   Lines: TArrayOfString;
 begin
-  SetArrayLength(Lines, 8);
+  SetArrayLength(Lines, 7);
   Lines[0] := '# Настройки агента BoardCast. Записаны установщиком; после правки перезапустите агент';
   Lines[1] := '# (завершите boardcast-agent.exe в диспетчере задач, затем Пуск → Агент BoardCast → Запустить агент).';
-  Lines[2] := 'AGENT_PORT=' + AgentPort('');
+  Lines[2] := '# Одна плата на компьютер: порт {#AgentPort}, единственный подключённый USB-Blaster.';
   Lines[3] := 'QUARTUS_PGM=' + Trim(QuartusPage.Values[0]);
-  Lines[4] := 'CABLE=' + Trim(SettingsPage.Values[2]);
-  Lines[5] := 'CAMERA_INDEX=' + CameraValue;
-  Lines[6] := '# локальная страница с кодом привязки и проверкой программатора: только с этого компьютера';
-  Lines[7] := 'LOCAL_UI=1';
+  Lines[4] := 'CAMERA_INDEX=' + CameraValue;
+  Lines[5] := '# локальная страница с кодом привязки и проверкой программатора: только с этого компьютера';
+  Lines[6] := 'LOCAL_UI=1';
   if not SaveStringsToUTF8File(ExpandConstant('{#DataDir}\agent.env'), Lines, False) then
     SuppressibleMsgBox('Не удалось записать настройки в ' + ExpandConstant('{#DataDir}\agent.env'), mbError, MB_OK, IDOK);
 end;
@@ -266,10 +249,10 @@ begin
     Remote := 'LocalSubnet';
   if not Exec(ExpandConstant('{sys}\netsh.exe'),
       'advfirewall firewall add rule name="{#FirewallRule}" dir=in action=allow protocol=TCP' +
-      ' localport=' + AgentPort('') + ' remoteip=' + Remote +
+      ' localport={#AgentPort} remoteip=' + Remote +
       ' program="' + ExpandConstant('{app}\{#AppExe}') + '" profile=any',
       '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    SuppressibleMsgBox('Не удалось открыть порт ' + AgentPort('') + ' в брандмауэре Windows (адрес сервера: ' + Remote + ').' + #13#10 +
+    SuppressibleMsgBox('Не удалось открыть порт {#AgentPort} в брандмауэре Windows (адрес сервера: ' + Remote + ').' + #13#10 +
       'Проверьте IP-адрес сервера или добавьте правило вручную, иначе сервер не достучится до агента.',
       mbError, MB_OK, IDOK);
 end;

@@ -49,12 +49,12 @@ jobs:
         run: |
           $setup = (Get-Item dist\boardcast-agent-setup-*.exe).FullName
           # не -Wait: он ждёт и дочерние процессы, а установщик оставляет агента работать
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/PORT=9000', '/SERVER=10.0.0.5', '/CAMERA=off' -PassThru
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/SERVER=10.0.0.5', '/CAMERA=off' -PassThru
           $p.WaitForExit()
           if ($p.ExitCode) { throw "установщик завершился с кодом $($p.ExitCode)" }
           $data = "$env:ProgramData\BoardCast\Agent"
           Get-Content "$data\agent.env"
-          if (-not (Select-String -Path "$data\agent.env" -Pattern '^AGENT_PORT=9000$' -Quiet)) { throw 'agent.env не записан' }
+          if (-not (Select-String -Path "$data\agent.env" -Pattern '^CAMERA_INDEX=off$' -Quiet)) { throw 'agent.env не записан' }
           $rule = Get-NetFirewallRule -DisplayName 'BoardCast Agent' -ErrorAction Stop | Get-NetFirewallAddressFilter
           if ($rule.RemoteAddress -ne '10.0.0.5') { throw "правило брандмауэра: $($rule.RemoteAddress)" }
           $pair = $null

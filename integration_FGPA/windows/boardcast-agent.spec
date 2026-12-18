@@ -11,7 +11,7 @@ agent = Path(SPECPATH).parent  # noqa: F821 — SPECPATH задаёт PyInstalle
 a = Analysis(
     [str(agent / "main.py")],
     pathex=[str(agent)],
-    datas=[(str(agent / "index.html"), ".")],
+    datas=[(str(agent / "index.html"), "."), (str(agent / "static"), "static")],  # страница агента, шрифт, логотип
     hiddenimports=collect_submodules("uvicorn"),  # uvicorn выбирает протоколы и цикл событий по имени
     excludes=["tkinter"],
 )

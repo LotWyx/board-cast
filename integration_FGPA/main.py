@@ -29,6 +29,7 @@ import queue
 import re
 import secrets
 import select
+import socket
 import struct
 import subprocess
 import sys
@@ -118,6 +119,7 @@ LOCAL_UI = os.environ.get("LOCAL_UI", "0") == "1"
 QUARTUS_PTY = os.name == "posix" and os.environ.get("QUARTUS_PTY", "1").strip() not in ("0", "false", "no", "")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")   # цвета и управление курсором, если программа решит их слать
 HTML = BUNDLE_DIR / "index.html"
+STATIC_DIR = BUNDLE_DIR / "static"   # шрифт и логотип локальной страницы: без интернета на компьютере стенда
 OPEN_PAGE = "--open" in sys.argv[1:]
 # Windows: quartus_pgm — консольная программа, без этого флага у агента без консоли
 # на каждый запуск всплывало бы чёрное окно
@@ -876,10 +878,36 @@ def pair(body: dict):
     return reply(200, True, "Стенд привязан")
 
 
+def lan_addresses() -> list[str]:
+    """IPv4-адрес компьютера в сети — что вводить на сайте в «Адрес агента».
+
+    Основной — тот, через который идёт маршрут по умолчанию; остальные (Docker, VPN, виртуальные
+    адаптеры) только сбивали бы с толку, поэтому они — лишь если основной не определился.
+    """
+    try:
+        # UDP connect ничего не отправляет: только выбирает адрес, с которого пошли бы пакеты наружу
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            primary = s.getsockname()[0]
+            if not primary.startswith(("127.", "0.")):
+                return [primary]
+    except OSError:
+        pass
+    found = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0])
+            if not ip.startswith("127.") and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return found
+
+
 @app.get("/pair", dependencies=[Depends(require_token_or_local)])
 def pair_status():
-    """Код привязки для локальной страницы (LOCAL_UI=1); привязан — code: null."""
-    return {"paired": bool(AGENT_TOKEN), "code": pair_code}
+    """Код привязки и адрес агента для локальной страницы (LOCAL_UI=1); привязан — code: null."""
+    return {"paired": bool(AGENT_TOKEN), "code": pair_code, "port": PORT, "addresses": lan_addresses()}
 
 
 # ---------- Локальная страница отладки ----------
@@ -895,7 +923,15 @@ def flash(request: Request, file: UploadFile = File(...)):
 def index(request: Request):
     if not is_local(request):
         raise HTTPException(404)
-    return FileResponse(HTML)
+    return FileResponse(HTML, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/{name}")
+def static_file(name: str, request: Request):
+    path = STATIC_DIR / name
+    if not is_local(request) or not re.fullmatch(r"[\w.-]+", name) or name.startswith(".") or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
 
 
 LOG_LIMIT = 1024 * 1024   # журнал больше этого при запуске начинается заново

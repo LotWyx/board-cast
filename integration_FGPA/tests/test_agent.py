@@ -527,3 +527,29 @@ def test_open_shows_pair_page_only_when_unpaired(tmp_path, monkeypatch, token, o
     with TestClient(main.app):
         pass
     assert urls == ([f"http://localhost:{main.PORT}/"] if opened else [])
+
+
+def test_local_page_static_files(tmp_path, monkeypatch):
+    """Шрифт и логотип страницы — только с этого компьютера и только из папки static."""
+    monkeypatch.setattr(main, "LOCAL_UI", True)
+    local = TestClient(main.app, client=("127.0.0.1", 50000))
+    remote = TestClient(main.app, client=("10.0.0.5", 50000))
+    r = local.get("/static/tpu-mark.svg")
+    assert r.status_code == 200 and r.content.startswith(b"<")
+    assert local.get("/static/manrope-cyrillic-700-normal.woff2").status_code == 200
+    assert remote.get("/static/tpu-mark.svg").status_code == 404
+    for bad in ("..%2Fmain.py", "%2E%2E%2Fmain.py", ".hidden", "missing.svg"):
+        assert local.get(f"/static/{bad}").status_code == 404
+    assert local.get("/").status_code == 200 and remote.get("/").status_code == 404
+
+
+def test_local_page_gets_agent_address(monkeypatch):
+    """Страница показывает, какой адрес агента вводить на сайте."""
+    monkeypatch.setattr(main, "LOCAL_UI", True)
+    monkeypatch.setattr(main, "lan_addresses", lambda: ["192.168.0.103"])
+    j = TestClient(main.app, client=("127.0.0.1", 50000)).get("/pair").json()
+    assert j["port"] == main.PORT and j["addresses"] == ["192.168.0.103"]
+
+
+def test_lan_addresses_skip_loopback():
+    assert all(not ip.startswith("127.") for ip in main.lan_addresses())
