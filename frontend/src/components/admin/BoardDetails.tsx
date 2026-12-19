@@ -282,17 +282,21 @@ export function BoardControls({ board, onClose }: { board: AdminBoard; onClose: 
             {check.ok ? <CircleCheck className="size-5" /> : <TriangleAlert className="size-5" />}
           </span>
           <div className="min-w-0 flex-1 pt-0.5">
-            <p className="text-[15px] font-bold leading-5">{check.ok ? 'Связь со стендом есть' : 'Стенд не отвечает'}</p>
+            <p className="text-[15px] font-bold leading-5">
+              {check.ok ? 'Связь со стендом есть' : check.latencyMs !== undefined ? 'Плата не готова' : 'Стенд не отвечает'}
+            </p>
             <dl className="mt-1.5 space-y-0.5 text-sm leading-5">
               {check.ok ? (
                 <>
                   <Line label="Программатор" value={check.cables?.join(', ') || 'не найден'} />
+                  {check.devices && <Line label="ПЛИС" value={check.devices.map((d) => d.name).join(', ')} />}
                   <Line label="Камера" value={check.camera ? 'работает' : 'не найдена'} />
                   {check.latencyMs !== undefined && <Line label="Ответ" value={`${check.latencyMs} мс`} />}
                 </>
               ) : (
                 <>
                   <dd className="text-muted">{(check.error ?? 'Агент не отвечает').replace(/\.?$/, '.')}</dd>
+                  {!!check.cables?.length && <Line label="Программатор" value={check.cables.join(', ')} />}
                   {agentHost && <Line label="Адрес агента" value={agentHost} />}
                 </>
               )}

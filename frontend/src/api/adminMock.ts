@@ -224,9 +224,28 @@ export const mockAdmin: AdminApi = {
     const board = findBoard(boardId);
     if (!board.configured) throw new ApiError('conflict', 'Агент не привязан: нет ключа в hosts.json');
     if (board.id === 4) return { ok: false, error: 'Компьютер стенда недоступен' };
+    if (board.id === 6)
+      return {
+        ok: false,
+        latencyMs: 20,
+        cables: ['USB-Blaster [USB-0]'],
+        devices: [],
+        camera: true,
+        error: 'Программатор подключён, но плата не отвечает. Проверьте, что у неё включено питание.',
+      };
     board.available = true;
     board.failedChecks = 0;
-    return { ok: true, latencyMs: 12 + boardId * 3, cables: ['USB-Blaster [USB-0]'], camera: boardId !== 3, error: null };
+    const devices = [
+      board.chip.startsWith('EP3C') ? { id: '020F30DD', name: 'EP3C25/EP4CE22' } : { id: '02B020DD', name: '5CGXFC5' },
+    ];
+    return {
+      ok: true,
+      latencyMs: 12 + boardId * 3,
+      cables: ['USB-Blaster [USB-0]'],
+      devices,
+      camera: boardId !== 3,
+      error: null,
+    };
   },
 
   async abortFlash(boardId) {

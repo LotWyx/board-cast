@@ -177,6 +177,7 @@ export const httpAdmin: AdminApi = {
       ok: boolean;
       latency_ms?: number;
       cables?: string[];
+      devices?: { id: string; name: string }[] | null;
       camera?: boolean | null;
       error: string | null;
     }>(`/admin/boards/${boardId}/check`, { method: 'POST' });
@@ -184,6 +185,7 @@ export const httpAdmin: AdminApi = {
       ok: data.ok,
       latencyMs: data.latency_ms,
       cables: data.cables,
+      devices: data.devices,
       camera: data.camera,
       error: data.error,
     };

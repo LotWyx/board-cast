@@ -174,6 +174,18 @@ def test_check_board_ok_restores_availability(monkeypatch):
     assert conn.ran("UPDATE boards SET last_checked_at = now()")[0][1] == (True, True, 1)
 
 
+def test_check_board_without_power(monkeypatch):
+    """Кабель виден, а ПЛИС не отвечает: проверка неудачна, причина — от агента."""
+    conn = db(monkeypatch, handler=lambda sql, p: [BOARD_ROW] if "FROM boards b" in sql else None)
+    problem = "Программатор подключён, но плата не отвечает. Проверьте, что у неё включено питание."
+    _agent(monkeypatch, lambda request: httpx.Response(200, json={
+        "ok": False, "cables": ["USB-Blaster [USB-0]"], "devices": [], "camera": None,
+        "output": f"{problem}\n\n1) USB-Blaster [USB-0]\nError (213019): Can't scan JTAG chain."}))
+    r = client.post("/admin/boards/1/check", headers=BEARER).json()
+    assert not r["ok"] and r["devices"] == [] and r["error"] == problem
+    assert conn.ran("UPDATE boards SET last_checked_at = now()")[0][1] == (False, False, 1)
+
+
 def test_check_board_unreachable(monkeypatch):
     conn = db(monkeypatch, handler=lambda sql, p: [BOARD_ROW] if "FROM boards b" in sql else None)
 

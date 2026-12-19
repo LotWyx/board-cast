@@ -189,6 +189,8 @@ export interface AgentCheck {
   ok: boolean;
   latencyMs?: number;
   cables?: string[];
+  /** ПЛИС, ответившие на опрос JTAG; null/undefined — агент не опрашивал (идёт прошивка, старая версия) */
+  devices?: { id: string; name: string }[] | null;
   camera?: boolean | null;
   error: string | null;
 }

@@ -105,6 +105,7 @@ pre { margin: 8px 0 0; max-height: 320px; overflow: auto; padding: 12px 14px; bo
 
 .camera { margin-top: 20px; position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius-panel); overflow: hidden; background: var(--night); display: grid; place-items: center; }
 .camera img { width: 100%; height: 100%; object-fit: contain; }
+.camera .fps { position: absolute; top: 12px; left: 12px; padding: 4px 10px; border-radius: 999px; background: rgb(14 18 14 / 0.7); color: #fff; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .camera .msg { position: absolute; inset: auto 16px 16px; padding: 10px 14px; border-radius: 14px; background: rgb(14 18 14 / 0.8); color: #fff; font-size: 14px; }
 
 .file { margin-top: 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -180,6 +181,7 @@ footer { text-align: center; color: var(--muted); font-size: 14px; padding: 4px 
     </div>
     <div id="camera" class="camera" hidden>
       <img id="frame" alt="Кадр с камеры стенда">
+      <span id="camera-fps" class="fps" hidden></span>
       <span id="camera-msg" class="msg" hidden></span>
     </div>
   </section>
@@ -267,7 +269,7 @@ $('copy').onclick = async () => {
 function cameraText(j) {
   const s = j.camera_state || {};
   if (j.camera === true) return 'работает';
-  if (j.camera === false) return 'ошибка' + (s.error ? `: ${s.error}` : '');
+  if (j.camera === false) return 'ошибка' + (s.error ? `: ${s.error}` : '') + ' Попробуйте другой номер в CAMERA_INDEX (agent.env).';
   return s.enabled ? 'включается, когда к стенду подключаются' : 'не настроена';
 }
 
@@ -278,8 +280,13 @@ $('check').onclick = async () => {
   try {
     const [, j] = await getJSON('/check');
     const cables = j.cables || [];
-    setResult('check', j.ok, j.ok ? 'Программатор найден' : 'Программатор не найден');
-    const facts = [['Кабель', cables.length ? cables.join(', ') : 'нет'], ['Камера', cameraText(j)]];
+    const powerless = Array.isArray(j.devices) && !j.devices.length;
+    setResult('check', j.ok, j.ok ? 'Плата готова к прошивке' : powerless ? 'Плата не отвечает' : 'Программатор не найден');
+    const facts = [['Кабель', cables.length ? cables.join(', ') : 'нет']];
+    if (Array.isArray(j.devices)) facts.push(['ПЛИС', j.devices.length ? j.devices.map((d) => `${d.name} (${d.id})`).join(', ') : 'не отвечает']);
+    else if (cables.length && j.ok) facts.push(['ПЛИС', 'не опрашивалась: идёт прошивка']);
+    facts.push(['Камера', cameraText(j)]);
+    if (j.camera_state && j.camera_state.mode) facts.push(['Режим камеры', j.camera_state.mode]);
     $('check-facts').replaceChildren(...facts.flatMap(([k, v]) => {
       const dt = document.createElement('dt'); dt.textContent = k;
       const dd = document.createElement('dd'); dd.textContent = v;
@@ -305,36 +312,107 @@ $('check').onclick = async () => {
 
 // ---------- Камера ----------
 
-async function loadFrame() {
-  if (!cameraOn) return;
-  let wait = 300;
-  try {
-    const r = await fetch('/snapshot', { cache: 'no-store' });
-    if (r.ok) {
-      const url = URL.createObjectURL(await r.blob());
-      if (frameUrl) URL.revokeObjectURL(frameUrl);
-      frameUrl = url;
-      $('frame').src = url;
-      $('camera-msg').hidden = true;
-    } else {
-      const j = await r.json().catch(() => ({}));
-      $('camera-msg').textContent = j.detail || j.output || 'Нет кадров с камеры';
-      $('camera-msg').hidden = false;
-      wait = 2000;
-    }
-  } catch {
-    $('camera-msg').textContent = 'Агент не отвечает';
-    $('camera-msg').hidden = false;
-    wait = 2000;
+// Живой MJPEG-поток /video (тот же, что у студентов): части разбираются вручную —
+// так видна ошибка камеры (последняя часть, JSON) и частота кадров
+let cameraAbort = null;
+let frameCount = 0;
+let fpsTimer = null;
+
+function cameraMessage(text) {
+  $('camera-msg').textContent = text || '';
+  $('camera-msg').hidden = !text;
+}
+
+function showFrame(bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+  const old = frameUrl;
+  frameUrl = url;
+  $('frame').src = url;
+  if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+  frameCount += 1;
+}
+
+function indexOfCrlfCrlf(buf) {
+  for (let i = 0; i + 3 < buf.length; i++) {
+    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) return i;
   }
-  if (cameraOn) setTimeout(loadFrame, wait);
+  return -1;
+}
+
+/** Читает части потока; возвращает текст ошибки камеры или null, если поток просто закончился */
+async function readParts(reader) {
+  const decoder = new TextDecoder();
+  let buf = new Uint8Array(0);
+  for (;;) {
+    for (;;) {
+      const end = indexOfCrlfCrlf(buf);
+      if (end < 0) break;
+      const head = decoder.decode(buf.subarray(0, end));
+      const length = Number((/Content-Length:\s*(\d+)/i.exec(head) || [])[1]);
+      const type = (/Content-Type:\s*([^\r\n;]+)/i.exec(head) || [])[1] || '';
+      if (!Number.isFinite(length)) {
+        buf = buf.subarray(end + 4);
+        continue;
+      }
+      if (buf.length < end + 4 + length) break;
+      const body = buf.slice(end + 4, end + 4 + length);
+      buf = buf.subarray(end + 4 + length);
+      if (type.startsWith('image/')) {
+        showFrame(body);
+        cameraMessage('');
+      } else {
+        try {
+          return JSON.parse(decoder.decode(body)).error || 'Камера недоступна';
+        } catch {
+          return 'Камера недоступна';
+        }
+      }
+    }
+    const { value, done } = await reader.read();
+    if (done) return null;
+    const next = new Uint8Array(buf.length + value.length);
+    next.set(buf);
+    next.set(value, buf.length);
+    buf = next;
+  }
+}
+
+async function watchVideo() {
+  while (cameraOn) {
+    const ctrl = new AbortController();
+    cameraAbort = ctrl;
+    let error = null;
+    try {
+      const r = await fetch('/video?fps=30&width=1280', { cache: 'no-store', signal: ctrl.signal });
+      if (r.ok) error = await readParts(r.body.getReader());
+      else error = (await r.json().catch(() => ({}))).detail || 'Камера недоступна';
+    } catch {
+      if (!cameraOn) return;
+      error = 'Агент не отвечает';
+    }
+    if (!cameraOn) return;
+    cameraMessage(error ? `${error} Повторим через 3 секунды.` : 'Видео прервалось, переподключаемся…');
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
 }
 
 $('camera-toggle').onclick = () => {
   cameraOn = !cameraOn;
   $('camera').hidden = !cameraOn;
   $('camera-toggle').textContent = cameraOn ? 'Скрыть камеру' : 'Показать камеру';
-  if (cameraOn) loadFrame();
+  clearInterval(fpsTimer);
+  $('camera-fps').hidden = true;
+  if (cameraOn) {
+    frameCount = 0;
+    fpsTimer = setInterval(() => {
+      $('camera-fps').textContent = `${frameCount} кадр/с`;
+      $('camera-fps').hidden = frameCount === 0;
+      frameCount = 0;
+    }, 1000);
+    watchVideo();
+  } else if (cameraAbort) {
+    cameraAbort.abort();
+  }
 };
 
 // ---------- Прошивка ----------

@@ -22,6 +22,11 @@ AUTH = {"Authorization": "Bearer test-token"}
 
 FAKE_PGM = """#!/bin/sh
 if [ "$1" = "-l" ]; then echo "1) USB-Blaster [USB-0]"; exit 0; fi
+if [ "$3" = "-a" ]; then
+  echo "Info: Command: quartus_pgm -c $2 -a"
+  if [ -n "$BOARD_OFF" ]; then echo "Error (213019): Can't scan JTAG chain. Error code 89."; exit 3; fi
+  echo "1) $2"; echo "  020F30DD   EP3C25/EP4CE22"; exit 0
+fi
 f=$(echo "$6" | sed 's/^p;//')
 echo "Info: Running Quartus Prime Programmer"
 if grep -q FAIL "$f"; then echo "Error (209053): Unexpected JTAG ID code"; exit 2; fi
@@ -56,6 +61,7 @@ class FakeDevice:
     opens = True
     grabs = True
     opened = 0
+    calls: list = []    # cap.set(свойство, значение) по порядку
 
 
 class FakeImage:
@@ -74,12 +80,18 @@ def fake_imencode(ext, img, params):
 class FakeCapture:
     def __init__(self, src, backend):
         FakeDevice.opened += 1
+        self.props = {}
 
     def isOpened(self):
         return FakeDevice.opens
 
-    def set(self, *_):
+    def set(self, prop, value):
+        self.props[prop] = value
+        FakeDevice.calls.append((prop, value))
         return True
+
+    def get(self, prop):
+        return self.props.get(prop, 0.0)
 
     def grab(self):
         time.sleep(0.01)
@@ -94,8 +106,8 @@ class FakeCapture:
 
 fake_cv2 = SimpleNamespace(
     CAP_DSHOW=700, CAP_ANY=0, CAP_PROP_FOURCC=6, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4,
-    CAP_PROP_BUFFERSIZE=38, IMWRITE_JPEG_QUALITY=1,
-    VideoCapture=FakeCapture, VideoWriter=SimpleNamespace(fourcc=lambda *_: 0),
+    CAP_PROP_BUFFERSIZE=38, CAP_PROP_FPS=5, IMWRITE_JPEG_QUALITY=1,
+    VideoCapture=FakeCapture, VideoWriter=SimpleNamespace(fourcc=lambda *c: int.from_bytes("".join(c).encode(), "little")),
     imencode=fake_imencode, INTER_AREA=3,
     resize=lambda img, size, interpolation=None: FakeImage(size[1], size[0]),
 )
@@ -106,7 +118,7 @@ steady: list = []   # для каких камер агент выключал �
 
 @pytest.fixture
 def cam(client, monkeypatch):
-    FakeDevice.opens, FakeDevice.grabs, FakeDevice.opened = True, True, 0
+    FakeDevice.opens, FakeDevice.grabs, FakeDevice.opened, FakeDevice.calls = True, True, 0, []
     monkeypatch.setattr(main, "cv2", fake_cv2)
     monkeypatch.setattr(main, "CAMERA_FPS", 50.0)
     monkeypatch.setattr(main, "CAMERA_STALL_SECONDS", 0.3)
@@ -211,6 +223,24 @@ def test_snapshot_without_camera(client):
 def test_video_requires_token(cam):
     assert TestClient(main.app).get("/video").status_code == 401
     assert not cam.running   # без токена камера не включается
+
+
+def test_camera_asks_mjpeg_30fps_and_reports_mode(client, cam):
+    """MJPG — и до, и после смены разрешения (DirectShow сбрасывает его на YUY2 ≈ 10 кадров/с), 30 кадров/с."""
+    assert client.get("/snapshot", headers=AUTH).status_code == 200
+    props = [p for p, _ in FakeDevice.calls]
+    assert props.index(6) < props.index(3) < props.index(4) < len(props) - 1 - props[::-1].index(6)
+    assert (5, 50.0) in FakeDevice.calls   # CAMERA_FPS в тесте — 50, просим не меньше 30
+    assert cam.state()["mode"] == "1280×720 MJPG 50 кадр/с"
+
+
+def test_local_page_watches_video_without_token(cam, monkeypatch):
+    """Предпросмотр на странице агента — тот же MJPEG-поток, но только с этого компьютера."""
+    monkeypatch.setattr(main, "LOCAL_UI", True)
+    stop_later(cam)
+    r = TestClient(main.app, client=("127.0.0.1", 50000)).get("/video?fps=10")
+    assert r.status_code == 200 and b"image/jpeg" in r.content
+    assert TestClient(main.app, client=("10.0.0.5", 50000)).get("/video").status_code == 401
 
 
 def test_video_streams_new_frames_with_timestamps(client, cam):
@@ -553,3 +583,28 @@ def test_local_page_gets_agent_address(monkeypatch):
 
 def test_lan_addresses_skip_loopback():
     assert all(not ip.startswith("127.") for ip in main.lan_addresses())
+
+
+# ---------- Проверка: отвечает ли сама ПЛИС ----------
+
+def test_check_finds_fpga(client):
+    j = client.get("/check", headers=AUTH).json()
+    assert j["ok"] and j["devices"] == [{"id": "020F30DD", "name": "EP3C25/EP4CE22"}]
+
+
+def test_check_board_without_power(client, monkeypatch):
+    """Встроенный USB-Blaster виден и без питания платы — но ПЛИС не отвечает: стенд не готов."""
+    monkeypatch.setenv("BOARD_OFF", "1")
+    j = client.get("/check", headers=AUTH).json()
+    assert not j["ok"] and j["cables"] == ["USB-Blaster [USB-0]"] and j["devices"] == []
+    assert j["output"].startswith("Программатор подключён, но плата не отвечает")
+
+
+def test_check_does_not_touch_jtag_while_flashing(client):
+    """Во время прошивки цепочку не опрашиваем: проверка не должна мешать quartus_pgm."""
+    main.lock.acquire()
+    try:
+        j = client.get("/check", headers=AUTH).json()
+    finally:
+        main.lock.release()
+    assert j["ok"] and j["devices"] is None

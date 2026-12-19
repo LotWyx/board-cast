@@ -37,6 +37,8 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 log = logging.getLogger(__name__)
 
 AGENT_TIMEOUT = 5.0
+# проверка дольше остальных запросов: агент запускает quartus_pgm дважды (кабели и опрос ПЛИС)
+CHECK_TIMEOUT = 15.0
 MAX_DB_INT = 2_147_483_647
 Pk = Annotated[int, Path(ge=1, le=MAX_DB_INT)]
 PkFilter = Annotated[int | None, Query(ge=1, le=MAX_DB_INT)]
@@ -311,7 +313,7 @@ def release_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> 
 
 @router.post("/boards/{board_id}/check")
 def check_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> dict:
-    """Проверить связь с компьютером стенда сейчас: кабель USB-Blaster, камера, задержка.
+    """Проверить связь с компьютером стенда сейчас: кабель USB-Blaster, отвечает ли ПЛИС, камера, задержка.
 
     Удачная проверка сразу возвращает плату в работу, не дожидаясь board-worker.
     """
@@ -320,10 +322,10 @@ def check_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> di
     url, headers = _agent(board)
     started = time.monotonic()
     try:
-        with httpx.Client(timeout=AGENT_TIMEOUT) as client:
+        with httpx.Client(timeout=CHECK_TIMEOUT) as client:
             resp = client.get(f"{url}/check", headers=headers)
     except httpx.TimeoutException:
-        return {"ok": False, "error": "Компьютер стенда не ответил за 5 секунд"}
+        return {"ok": False, "error": f"Компьютер стенда не ответил за {CHECK_TIMEOUT:.0f} секунд"}
     except httpx.HTTPError:
         return {"ok": False, "error": "Компьютер стенда недоступен"}
     latency_ms = round((time.monotonic() - started) * 1000)
@@ -333,7 +335,10 @@ def check_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> di
         data = resp.json()
     except ValueError:
         return {"ok": False, "latency_ms": latency_ms, "error": f"Непонятный ответ агента (HTTP {resp.status_code})"}
-    ok = isinstance(data, dict) and data.get("ok") is True
+    if not isinstance(data, dict):
+        data = {}
+    ok = data.get("ok") is True
+    output = str(data.get("output", ""))
     with db() as conn:
         conn.execute(
             "UPDATE boards SET last_checked_at = now(), "
@@ -344,10 +349,13 @@ def check_board(board_id: Pk, admin: CurrentUser = Depends(require_admin)) -> di
     return {
         "ok": ok,
         "latency_ms": latency_ms,
-        "cables": data.get("cables", []) if isinstance(data, dict) else [],
-        "camera": data.get("camera") if isinstance(data, dict) else None,
-        "output": str(data.get("output", ""))[-2000:] if isinstance(data, dict) else "",
-        "error": None if ok else "Программатор не видит кабель USB-Blaster",
+        "cables": data.get("cables", []),
+        # ПЛИС, ответившие на опрос цепочки JTAG; None — агент не опрашивал (старая версия, идёт прошивка)
+        "devices": data.get("devices"),
+        "camera": data.get("camera"),
+        "output": output[-2000:],
+        # агент кладёт причину первым абзацем вывода
+        "error": None if ok else (output.split("\n\n")[0].strip() or "Программатор не видит кабель USB-Blaster"),
     }
 
 

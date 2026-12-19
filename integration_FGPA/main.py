@@ -99,6 +99,7 @@ QUARTUS = os.environ.get("QUARTUS_PGM", r"D:\quartus\bin64\quartus_pgm.exe")
 CABLE = os.environ.get("CABLE", "")
 MAX_SIZE = 50 * 1024 * 1024
 TIMEOUT = 120
+SCAN_TIMEOUT = 20     # опрос цепочки JTAG (quartus_pgm -a) при проверке стенда
 # Камера: номер (0 — первая, 1 — вторая) или путь к устройству (/dev/video0). off — камеры нет.
 CAMERA_INDEX = os.environ.get("CAMERA_INDEX", "0").strip()
 CAMERA_WIDTH = int(os.environ.get("CAMERA_WIDTH", "1280"))
@@ -145,6 +146,7 @@ class CameraStream:
         self.changed = threading.Condition(self.lock)   # будит /video на новом кадре
         self.running = False
         self.error: str | None = None
+        self.mode: str | None = None   # что камера выдала на самом деле: «1280×720 MJPG 30 кадр/с»
         self.session = False      # к плате подключились: камера нужна до /camera/stop
         self.last_view = 0.0      # последний запрос кадра (time.monotonic())
         self._gen = 0             # поколение захвата: после stop() старый поток завершается
@@ -186,12 +188,19 @@ class CameraStream:
         # MJPEG с камеры: 1280x720 при 30 кадрах/с по USB 2.0. Буфера два: с одним, пока
         # кадр декодируется (~10 мс), камере некуда писать следующий, и теряется каждый
         # второй кадр (15 вместо 30). Кадры забираются сразу, так что очередь не копится.
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
+        mjpg = cv2.VideoWriter.fourcc(*"MJPG")
+        cap.set(cv2.CAP_PROP_FOURCC, mjpg)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+        # DirectShow (Windows) при смене разрешения может вернуть несжатый YUY2: 1280x720 по USB 2.0
+        # в нём идёт ~10 кадров/с. Повторяем MJPG и просим 30 кадров/с явно (иначе — частота по умолчанию)
+        cap.set(cv2.CAP_PROP_FOURCC, mjpg)
+        cap.set(cv2.CAP_PROP_FPS, max(30.0, CAMERA_FPS))
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
         if CAMERA_STEADY_FPS:
             keep_frame_rate(self.src)
+        self.mode = camera_mode(cap)
+        print(f"Камера {self.src}: {self.mode}", flush=True)
         return cap
 
     def _run(self, gen: int):
@@ -307,7 +316,17 @@ class CameraStream:
                 "running": self.running,
                 "ok": fresh,
                 "error": self.error if self.enabled else "Камера не настроена (CAMERA_INDEX=off)",
+                "mode": self.mode,
             }
+
+
+def camera_mode(cap) -> str:
+    """«1280×720 MJPG 30 кадр/с» — что камера выдаёт после настройки (несжатый формат = мало кадров)."""
+    code = int(cap.get(cv2.CAP_PROP_FOURCC))
+    fourcc = "".join(chr((code >> 8 * i) & 0xFF) for i in range(4)).strip("\0 ") or "?"
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    mode = f"{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}×{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} {fourcc}"
+    return f"{mode} {fps:.0f} кадр/с" if fps > 0 else mode
 
 
 V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903   # exposure_dynamic_framerate
@@ -400,6 +419,8 @@ async def lifespan(_app):
 
 app = FastAPI(lifespan=lifespan)
 lock = threading.Lock()
+# JTAG: прошивка ждёт, пока закончится опрос цепочки при проверке; проверка во время прошивки опрос пропускает
+jtag_lock = threading.Lock()
 status_lock = threading.Lock()
 flash_status_id: int | None = None
 flash_error: str | None = None
@@ -427,10 +448,10 @@ def require_token_or_local(request: Request, authorization: str | None = Header(
         require_token(authorization)
 
 
-def run(args):
+def run(args, timeout=TIMEOUT):
     try:
         r = subprocess.run([QUARTUS, *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=TIMEOUT, **NO_WINDOW)
+                           encoding="utf-8", errors="replace", timeout=timeout, **NO_WINDOW)
         return r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return -1, "Превышено время ожидания quartus_pgm"
@@ -582,6 +603,18 @@ def get_cables():
     return re.findall(r"^\s*\d+\)\s+(.+?)\s*$", out, flags=re.M), out
 
 
+def scan_chain(cable: str) -> tuple[list[dict], str]:
+    """Опрос цепочки JTAG (quartus_pgm -a): какие ПЛИС отвечают через кабель.
+
+    Встроенный в плату USB-Blaster питается от USB и виден в quartus_pgm -l, даже когда у самой
+    платы нет питания; ответ ПЛИС на опросе — значит, плата включена и прошивать есть что.
+    """
+    _, out = run(["-c", cable, "-a"], timeout=SCAN_TIMEOUT)
+    devices = [{"id": i.upper(), "name": n}
+               for i, n in re.findall(r"^\s+([0-9A-Fa-f]{8})\s+(\S.*?)\s*$", out, flags=re.M)]
+    return devices, out
+
+
 def cable_problem(cables: list[str]) -> str | None:
     """Почему этим агентом нельзя прошивать; None — можно. Кабель задан в CABLE (имя или номер
     из quartus_pgm -l) — он должен быть подключён; не задан — программатор должен быть один,
@@ -637,10 +670,11 @@ class FlashJob:
                 sof.write_bytes(self.data)
                 abort_requested = False
                 t0 = time.time()
-                code, out, timed_out = run_streaming(
-                    [QUARTUS, "-c", cable, "-m", "JTAG", "-o", f"p;{sof}"], d, self._line,
-                    TIMEOUT, track=True,
-                )
+                with jtag_lock:
+                    code, out, timed_out = run_streaming(
+                        [QUARTUS, "-c", cable, "-m", "JTAG", "-o", f"p;{sof}"], d, self._line,
+                        TIMEOUT, track=True,
+                    )
                 if timed_out:
                     out += "\nПревышено время ожидания quartus_pgm"
                     self._line("Превышено время ожидания quartus_pgm")
@@ -720,6 +754,15 @@ def status():
 def check():
     cables, out = get_cables()
     problem = cable_problem(cables)
+    devices = None    # None — цепочку не опрашивали (нет кабеля или идёт прошивка)
+    if problem is None and not lock.locked() and jtag_lock.acquire(blocking=False):
+        try:
+            devices, chain = scan_chain(CABLE or cables[0])
+        finally:
+            jtag_lock.release()
+        out = f"{out}\n\n{chain}"
+        if not devices:
+            problem = "Программатор подключён, но плата не отвечает. Проверьте, что у неё включено питание."
     state = camera.state()
     # camera: true — кадры идут, false — ошибка камеры, null — камера сейчас выключена или не настроена
     ok_camera = True if state["ok"] else (False if state["running"] and state["error"] else None)
@@ -729,6 +772,7 @@ def check():
         "output": f"{problem}\n\n{out}" if problem else out,
         "camera": ok_camera,
         "camera_state": state,
+        "devices": devices,
     }
 
 
@@ -810,7 +854,7 @@ def require_camera():
     camera.touch()
 
 
-@app.get("/video", dependencies=[Depends(require_token), Depends(require_camera)])
+@app.get("/video", dependencies=[Depends(require_token_or_local), Depends(require_camera)])
 def video_feed(fps: float = Query(CAMERA_FPS, gt=0, le=60),
                width: int | None = Query(None, ge=160, le=3840),
                quality: int | None = Query(None, ge=20, le=95)):
