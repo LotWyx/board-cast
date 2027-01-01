@@ -12,7 +12,8 @@ a = Analysis(
     [str(agent / "main.py")],
     pathex=[str(agent)],
     datas=[(str(agent / "index.html"), "."), (str(agent / "static"), "static")],  # страница агента, шрифт, логотип
-    hiddenimports=collect_submodules("uvicorn"),  # uvicorn выбирает протоколы и цикл событий по имени
+    # uvicorn выбирает протоколы и цикл событий по имени; список камер Windows — модуль на C в cv2_enumerate_cameras
+    hiddenimports=collect_submodules("uvicorn") + collect_submodules("cv2_enumerate_cameras"),
     excludes=["tkinter"],
 )
 pyz = PYZ(a.pure)  # noqa: F821

@@ -322,6 +322,25 @@ def test_add_board_agent_refuses(monkeypatch, status, output, expected, message)
     assert not conn.ran("INSERT INTO boards")
 
 
+def test_add_board_wrong_stand_number(monkeypatch):
+    """Адрес …:9000/3, а у агента два стенда — подсказываем, что номер в адресе неверный."""
+    conn = db(monkeypatch, handler=_added_handler)
+    _agent(monkeypatch, lambda request: httpx.Response(404, json={"detail": "Стенда с таким номером нет"}))
+    r = client.post("/admin/boards", headers=BEARER, json={**NEW_BOARD, "board_url": "http://10.0.0.13:9000/3"})
+    assert r.status_code == 400 and "нет стенда с таким номером" in r.json()["detail"]
+    assert not conn.ran("INSERT INTO boards")
+
+
+def test_add_second_stand_of_agent(monkeypatch):
+    """Второй стенд того же компьютера — адрес с номером: запрос привязки идёт на …/2/pair."""
+    conn = db(monkeypatch, handler=_added_handler)
+    seen = _pairing_agent(monkeypatch)
+    r = client.post("/admin/boards", headers=BEARER, json={**NEW_BOARD, "board_url": "http://10.0.0.13:9000/2"})
+    assert r.status_code == 201
+    assert seen[0][0] == "http://10.0.0.13:9000/2/pair"
+    assert conn.ran("INSERT INTO boards")[0][1][1:3] == ("http://10.0.0.13:9000/2", "10.0.0.13:9000/2")
+
+
 def test_add_board_agent_unreachable(monkeypatch):
     conn = db(monkeypatch, handler=_added_handler)
 

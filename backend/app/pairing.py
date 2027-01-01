@@ -41,14 +41,19 @@ def pair_agent(url: str, code: str) -> str:
     if resp.status_code == 200:
         return token
     try:
-        detail = str(resp.json().get("output") or "")
+        body = resp.json()
+        detail = str(body.get("output") or "")
+        missing = "Стенда с таким номером нет" in str(body.get("detail") or "")
     except (ValueError, AttributeError):
-        detail = ""
+        detail, missing = "", False
     if resp.status_code == 403:
         raise PairError(400, f"{detail or 'Неверный код привязки'}.")
     if resp.status_code == 409:
-        raise PairError(409, "Стенд уже привязан к серверу. Чтобы привязать заново, запустите агент "
-                             "с параметром --unpair — он покажет новый код.")
+        raise PairError(409, "Стенд уже привязан к серверу. Чтобы привязать заново, на странице агента нажмите "
+                             "«Отвязать от сервера» (или запустите агент с параметром --unpair) — он покажет новый код.")
+    if missing:
+        raise PairError(400, "На этом компьютере нет стенда с таким номером. Проверьте адрес агента: "
+                             "его можно скопировать на странице агента, на вкладке нужного стенда.")
     if resp.status_code in (404, 405):
         raise PairError(502, "Агент на стенде не поддерживает привязку по коду — обновите его.")
     raise PairError(502, f"Агент отказал: {detail or f'HTTP {resp.status_code}'}")

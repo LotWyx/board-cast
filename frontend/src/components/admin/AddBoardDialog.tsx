@@ -90,7 +90,10 @@ export function AddBoardDialog({
         <h2 id={titleId} className="text-[22px] font-bold leading-7 tracking-[-0.01em] sm:text-2xl">
           Новый стенд
         </h2>
-        <p className="mt-2.5 text-[15px] leading-6 text-muted">Запустите агент на компьютере стенда — он покажет код привязки.</p>
+        <p className="mt-2.5 text-[15px] leading-6 text-muted">
+          Запустите агент на компьютере стенда — он покажет код привязки и адрес. Если к компьютеру подключено
+          несколько плат, у каждой свой адрес (например, …:9000/2) и код: они на вкладке стенда на странице агента.
+        </p>
         <div className="mt-6 flex flex-col gap-4">
           <TextField
             label="Код платы"
@@ -109,7 +112,7 @@ export function AddBoardDialog({
             inputMode="url"
             autoComplete="off"
             spellCheck={false}
-            error={touched && !urlOk ? 'Адрес вида http://10.0.0.17:9000' : undefined}
+            error={touched && !urlOk ? 'Адрес вида http://10.0.0.17:9000 (второй стенд компьютера — …:9000/2)' : undefined}
           />
           <TextField
             label="Код привязки"

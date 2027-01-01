@@ -27,6 +27,7 @@ if [ "$3" = "-a" ]; then
   if [ -n "$BOARD_OFF" ]; then echo "Error (213019): Can't scan JTAG chain. Error code 89."; exit 3; fi
   echo "1) $2"; echo "  020F30DD   EP3C25/EP4CE22"; exit 0
 fi
+[ -n "$CABLE_LOG" ] && echo "$2" >> "$CABLE_LOG"
 f=$(echo "$6" | sed 's/^p;//')
 echo "Info: Running Quartus Prime Programmer"
 if grep -q FAIL "$f"; then echo "Error (209053): Unexpected JTAG ID code"; exit 2; fi
@@ -43,12 +44,36 @@ def executable(path: Path, text: str) -> Path:
     return path
 
 
+def make_stand(no, token=None, cable="", camera=None):
+    stand = main.Stand(no, cable, camera)
+    stand.token = token
+    return stand
+
+
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "AGENT_TOKEN", "test-token")
+def stand(tmp_path, monkeypatch):
+    """Один стенд (как после установки): ключ test-token, камеры нет, настройки — во временной папке."""
     monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "quartus_pgm", FAKE_PGM)))
-    monkeypatch.setattr(main, "camera", main.CameraStream(None))   # камеры нет
+    monkeypatch.setattr(main, "AGENT_TOKEN_FILE", tmp_path / "agent-token")
+    monkeypatch.setattr(main, "STANDS_FILE", tmp_path / "stands.json")
+    monkeypatch.setattr(main, "AGENT_CONFIG", "")
+    monkeypatch.setattr(main, "list_cameras", lambda: [])
+    one = make_stand(1, "test-token")
+    monkeypatch.setattr(main, "stands", {1: one})
+    return one
+
+
+@pytest.fixture
+def client(stand):
     return TestClient(main.app)
+
+
+def local_client():
+    """Браузер на этом компьютере: страница агента."""
+    return TestClient(main.app, base_url="http://localhost:9000", client=("127.0.0.1", 50000))
+
+
+PAGE = {"X-Agent-Page": "1"}
 
 
 # ---------- Поддельная камера (OpenCV не нужен) ----------
@@ -117,7 +142,7 @@ steady: list = []   # для каких камер агент выключал �
 
 
 @pytest.fixture
-def cam(client, monkeypatch):
+def cam(client, stand, monkeypatch):
     FakeDevice.opens, FakeDevice.grabs, FakeDevice.opened, FakeDevice.calls = True, True, 0, []
     monkeypatch.setattr(main, "cv2", fake_cv2)
     monkeypatch.setattr(main, "CAMERA_FPS", 50.0)
@@ -127,7 +152,7 @@ def cam(client, monkeypatch):
     steady.clear()
     monkeypatch.setattr(main, "keep_frame_rate", steady.append)   # настоящую камеру не трогаем
     camera = main.CameraStream(0)
-    monkeypatch.setattr(main, "camera", camera)
+    stand.camera = camera
     yield camera
     camera.stop()
 
@@ -179,22 +204,21 @@ def test_flash_failure(client):
 
 
 def test_flash_refuses_when_several_cables(client, tmp_path, monkeypatch):
-    # два USB-Blaster и CABLE не задан — неизвестно, какая плата этого агента
+    # два USB-Blaster и программатор стенда не выбран — неизвестно, какая плата этого стенда
     monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "two_pgm", TWO_CABLES)))
-    monkeypatch.setattr(main, "CABLE", "")
     r = upload(client)
-    assert r.status_code == 503 and "CABLE" in r.json()["output"] and "[1-2]" in r.json()["output"]
+    assert r.status_code == 503 and "странице агента" in r.json()["output"] and "[1-2]" in r.json()["output"]
 
 
 @pytest.mark.parametrize("cable,ok,says", [
-    ("", False, "несколько программаторов"),      # кабелей два, CABLE не задан — неизвестно, какой наш
+    ("", False, "несколько программаторов"),      # кабелей два, свой не выбран — неизвестно, какой наш
     ("USB-Blaster [1-2]", True, None),
     ("2", True, None),                             # номер из quartus_pgm -l тоже годится
     ("USB-Blaster [9-9]", False, "не подключён"),  # плату с этим кабелем отключили
 ])
-def test_check_requires_own_cable(client, tmp_path, monkeypatch, cable, ok, says):
+def test_check_requires_own_cable(client, stand, tmp_path, monkeypatch, cable, ok, says):
     monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "two_pgm", TWO_CABLES)))
-    monkeypatch.setattr(main, "CABLE", cable)
+    stand.cable = cable
     body = client.get("/check", headers=AUTH).json()
     assert body["ok"] is ok
     if says:
@@ -238,7 +262,7 @@ def test_local_page_watches_video_without_token(cam, monkeypatch):
     """Предпросмотр на странице агента — тот же MJPEG-поток, но только с этого компьютера."""
     monkeypatch.setattr(main, "LOCAL_UI", True)
     stop_later(cam)
-    r = TestClient(main.app, client=("127.0.0.1", 50000)).get("/video?fps=10")
+    r = local_client().get("/video?fps=10")
     assert r.status_code == 200 and b"image/jpeg" in r.content
     assert TestClient(main.app, client=("10.0.0.5", 50000)).get("/video").status_code == 401
 
@@ -360,62 +384,62 @@ TOKEN = "k" * 43
 
 
 @pytest.fixture
-def unpaired(tmp_path, monkeypatch):
-    """Агент без ключа: в консоли показан код привязки."""
-    monkeypatch.setattr(main, "AGENT_TOKEN", None)
-    monkeypatch.setattr(main, "AGENT_TOKEN_FILE", tmp_path / "data" / "agent-token")
+def unpaired(stand, tmp_path, monkeypatch):
+    """Стенд без ключа: показан код привязки."""
     monkeypatch.setattr(main, "PAIR_FAIL_DELAY", 0)
-    monkeypatch.setattr(main, "camera", main.CameraStream(None))
-    main.load_token()
+    stand.token_file = tmp_path / "data" / "agent-token"
+    stand.token = None
+    stand.load_token()
     return TestClient(main.app)
 
 
-def test_unpaired_agent_shows_code_and_refuses_requests(capsys, unpaired):
-    assert re.fullmatch(r"\d{6}", main.pair_code)
-    assert f"{main.pair_code[:3]} {main.pair_code[3:]}" in capsys.readouterr().out
+def test_unpaired_agent_shows_code_and_refuses_requests(capsys, stand, unpaired):
+    assert re.fullmatch(r"\d{6}", stand.pair_code)
+    assert f"{stand.pair_code[:3]} {stand.pair_code[3:]}" in capsys.readouterr().out
     assert unpaired.get("/check").status_code == 401
 
 
-def test_pair_saves_token(unpaired):
-    r = unpaired.post("/pair", json={"code": f"{main.pair_code[:3]} {main.pair_code[3:]}", "token": TOKEN})
+def test_pair_saves_token(stand, unpaired):
+    r = unpaired.post("/pair", json={"code": f"{stand.pair_code[:3]} {stand.pair_code[3:]}", "token": TOKEN})
     assert r.status_code == 200 and r.json()["ok"]
-    assert main.AGENT_TOKEN == TOKEN and main.pair_code is None
-    assert main.AGENT_TOKEN_FILE.read_text().strip() == TOKEN
-    assert oct(main.AGENT_TOKEN_FILE.stat().st_mode & 0o777) == "0o600"
+    assert stand.token == TOKEN and stand.pair_code is None
+    assert stand.token_file.read_text().strip() == TOKEN
+    assert oct(stand.token_file.stat().st_mode & 0o777) == "0o600"
     assert unpaired.get("/status", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
     # второй раз — нельзя: ключ уже есть
     assert unpaired.post("/pair", json={"code": "000000", "token": "x" * 43}).status_code == 409
-    assert main.AGENT_TOKEN == TOKEN
+    assert stand.token == TOKEN
 
 
-def test_saved_token_loaded_on_start(unpaired):
-    main.AGENT_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    main.AGENT_TOKEN_FILE.write_text(TOKEN + "\n")
-    main.AGENT_TOKEN = None
-    main.load_token()
-    assert main.AGENT_TOKEN == TOKEN
+def test_saved_token_loaded_on_start(stand, unpaired):
+    stand.token_file.parent.mkdir(parents=True, exist_ok=True)
+    stand.token_file.write_text(TOKEN + "\n")
+    stand.token = None
+    stand.load_token()
+    assert stand.token == TOKEN
 
 
-def test_wrong_code_changes_after_attempts(unpaired):
-    first = main.pair_code
+def test_wrong_code_changes_after_attempts(stand, unpaired):
+    first = stand.pair_code
     wrong = f"{(int(first) + 1) % 10**6:06d}"
     for _ in range(main.PAIR_ATTEMPTS - 1):
         r = unpaired.post("/pair", json={"code": wrong, "token": TOKEN})
-        assert r.status_code == 403 and main.pair_code == first
+        assert r.status_code == 403 and stand.pair_code == first
     r = unpaired.post("/pair", json={"code": wrong, "token": TOKEN})
     assert r.status_code == 403 and "новый код" in r.json()["output"]
-    assert main.pair_failures == 0 and main.AGENT_TOKEN is None
-    assert not main.AGENT_TOKEN_FILE.exists()
+    assert stand.pair_failures == 0 and stand.token is None
+    assert not stand.token_file.exists()
 
 
-def test_pair_rejects_bad_token(unpaired):
-    assert unpaired.post("/pair", json={"code": main.pair_code, "token": "short"}).status_code == 422
-    assert main.AGENT_TOKEN is None
+def test_pair_rejects_bad_token(stand, unpaired):
+    assert unpaired.post("/pair", json={"code": stand.pair_code, "token": "short"}).status_code == 422
+    assert stand.token is None
 
 
-def test_token_from_env_disables_pairing(client):
+def test_token_from_env_disables_pairing(client, stand):
+    stand.fixed_token = "test-token"
     assert client.post("/pair", json={"code": "000000", "token": TOKEN}).status_code == 409
-    assert main.AGENT_TOKEN == "test-token"
+    assert stand.token == "test-token"
 
 
 # ---------- Вывод quartus_pgm по строке ----------
@@ -433,7 +457,8 @@ def _streamed(tmp_path, monkeypatch):
     pgm = executable(tmp_path / "slow_pgm", SLOW_PGM)
     seen = []
     t0 = time.monotonic()
-    code, out, timed_out = main.run_streaming([str(pgm)], tmp_path, lambda line: seen.append((line, time.monotonic() - t0)), 10)
+    code, out, timed_out = main.run_streaming(
+        [str(pgm)], tmp_path, lambda line: seen.append((line, time.monotonic() - t0)), 10)
     return code, out, timed_out, seen
 
 
@@ -535,7 +560,7 @@ def test_windowed_exe_logs_to_file(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("token,opened", [(None, True), ("k" * 43, False)])
-def test_open_shows_pair_page_only_when_unpaired(tmp_path, monkeypatch, token, opened):
+def test_open_shows_pair_page_only_when_unpaired(stand, tmp_path, monkeypatch, token, opened):
     """--open: страница с кодом открывается, только пока агент не привязан."""
     urls = []
 
@@ -546,12 +571,9 @@ def test_open_shows_pair_page_only_when_unpaired(tmp_path, monkeypatch, token, o
         def start(self):
             self.fn(*self.args)
 
-    monkeypatch.setattr(main, "AGENT_TOKEN", token)
-    monkeypatch.setattr(main, "AGENT_TOKEN_FILE", tmp_path / "agent-token")
-    monkeypatch.setattr(main, "camera", main.CameraStream(None))
+    stand.token = stand.fixed_token = token
     monkeypatch.setattr(main, "OPEN_PAGE", True)
     monkeypatch.setattr(main, "LOCAL_UI", True)
-    monkeypatch.setattr(main, "pair_code", None)
     monkeypatch.setattr(main.threading, "Timer", NowTimer)
     monkeypatch.setattr(main.webbrowser, "open", urls.append)
     with TestClient(main.app):
@@ -559,10 +581,10 @@ def test_open_shows_pair_page_only_when_unpaired(tmp_path, monkeypatch, token, o
     assert urls == ([f"http://localhost:{main.PORT}/"] if opened else [])
 
 
-def test_local_page_static_files(tmp_path, monkeypatch):
+def test_local_page_static_files(stand, monkeypatch):
     """Шрифт и логотип страницы — только с этого компьютера и только из папки static."""
     monkeypatch.setattr(main, "LOCAL_UI", True)
-    local = TestClient(main.app, client=("127.0.0.1", 50000))
+    local = local_client()
     remote = TestClient(main.app, client=("10.0.0.5", 50000))
     r = local.get("/static/tpu-mark.svg")
     assert r.status_code == 200 and r.content.startswith(b"<")
@@ -573,12 +595,14 @@ def test_local_page_static_files(tmp_path, monkeypatch):
     assert local.get("/").status_code == 200 and remote.get("/").status_code == 404
 
 
-def test_local_page_gets_agent_address(monkeypatch):
+def test_local_page_gets_agent_address(stand, monkeypatch):
     """Страница показывает, какой адрес агента вводить на сайте."""
     monkeypatch.setattr(main, "LOCAL_UI", True)
     monkeypatch.setattr(main, "lan_addresses", lambda: ["192.168.0.103"])
-    j = TestClient(main.app, client=("127.0.0.1", 50000)).get("/pair").json()
-    assert j["port"] == main.PORT and j["addresses"] == ["192.168.0.103"]
+    j = local_client().get("/pair").json()
+    assert j["port"] == main.PORT and j["addresses"] == ["192.168.0.103"] and j["path"] == ""
+    j = local_client().get("/api/state", headers=PAGE).json()
+    assert j["addresses"] == ["192.168.0.103"] and [s["path"] for s in j["stands"]] == [""]
 
 
 def test_lan_addresses_skip_loopback():
@@ -600,11 +624,211 @@ def test_check_board_without_power(client, monkeypatch):
     assert j["output"].startswith("Программатор подключён, но плата не отвечает")
 
 
-def test_check_does_not_touch_jtag_while_flashing(client):
+def test_check_does_not_touch_jtag_while_flashing(client, stand):
     """Во время прошивки цепочку не опрашиваем: проверка не должна мешать quartus_pgm."""
-    main.lock.acquire()
+    stand.lock.acquire()
     try:
         j = client.get("/check", headers=AUTH).json()
     finally:
-        main.lock.release()
+        stand.lock.release()
     assert j["ok"] and j["devices"] is None
+
+
+def test_check_notices_swapped_cables(client, stand):
+    """При настройке на кабеле отвечала другая ПЛИС — значит, программаторы поменялись местами."""
+    stand.jtag = ["02B020DD"]
+    j = client.get("/check", headers=AUTH).json()
+    assert not j["ok"] and "не та плата" in j["output"]
+    stand.jtag = ["020F30DD"]
+    assert client.get("/check", headers=AUTH).json()["ok"]
+
+
+# ---------- Несколько стендов на одном компьютере ----------
+
+T2 = {"Authorization": "Bearer second-token"}
+
+
+@pytest.fixture
+def two(stand, tmp_path, monkeypatch):
+    """Две платы (два USB-Blaster) на одном компьютере: стенд 1 — корень адреса, стенд 2 — /2."""
+    monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "two_pgm", TWO_CABLES)))
+    stand.cable = "USB-Blaster [1-1]"
+    second = make_stand(2, "second-token", "USB-Blaster [1-2]")
+    main.stands[2] = second
+    return second
+
+
+def test_second_stand_has_own_address_and_key(client, two):
+    assert client.get("/2/check", headers=T2).json()["ok"]
+    assert client.get("/2/check", headers=AUTH).status_code == 401   # ключ стенда 1 не подходит
+    assert client.get("/check", headers=T2).status_code == 401
+    assert client.get("/3/check", headers=T2).status_code == 404
+    assert two.token_file.name == "agent-token-2"
+
+
+def test_each_stand_flashes_through_own_cable(client, two, tmp_path, monkeypatch):
+    log = tmp_path / "cables.log"
+    monkeypatch.setenv("CABLE_LOG", str(log))
+    r = client.post("/2/upload", headers=T2, files={"file": ("a.sof", b"design")})
+    assert r.status_code == 200 and r.json()["ok"]
+    assert upload(client).json()["ok"]
+    assert log.read_text().split("\n")[:2] == ["USB-Blaster [1-2]", "USB-Blaster [1-1]"]
+
+
+def test_stands_flash_at_the_same_time(client, two):
+    """Прошивка одного стенда не занимает другой."""
+    main.stands[1].lock.acquire()
+    try:
+        assert client.get("/status", headers=AUTH).json()["busy"] is True
+        assert client.get("/2/status", headers=T2).json()["busy"] is False
+        assert client.post("/2/upload", headers=T2, files={"file": ("a.sof", b"x")}).json()["ok"]
+    finally:
+        main.stands[1].lock.release()
+
+
+def test_several_stands_need_own_cable(client, two):
+    two.cable = ""
+    j = client.get("/2/check", headers=T2).json()
+    assert not j["ok"] and "не выбран программатор" in j["output"]
+
+
+def test_second_stand_pairs_separately(client, two, monkeypatch):
+    monkeypatch.setattr(main, "PAIR_FAIL_DELAY", 0)
+    two.token = None
+    two.load_token()
+    r = client.post("/2/pair", json={"code": two.pair_code, "token": TOKEN})
+    assert r.status_code == 200 and two.token == TOKEN and main.stands[1].token == "test-token"
+    assert two.token_file.read_text().strip() == TOKEN
+
+
+# ---------- Страница агента: настройка стендов ----------
+
+CAMS = [
+    {"index": 0, "name": "USB Camera", "path": r"\\?\usb#vid_0c45&pid_6366&mi_00#7&aaa#{guid}"},
+    {"index": 1, "name": "USB Camera", "path": r"\\?\usb#vid_0c45&pid_6366&mi_00#7&bbb#{guid}"},
+    {"index": 2, "name": "HD Webcam", "path": r"\\?\usb#vid_046d&pid_0825&mi_00#7&ccc#{guid}"},
+]
+
+
+@pytest.fixture
+def page(stand, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "LOCAL_UI", True)
+    monkeypatch.setattr(main, "QUARTUS", str(executable(tmp_path / "two_pgm", TWO_CABLES)))
+    monkeypatch.setattr(main, "list_cameras", lambda: [dict(c) for c in CAMS])
+    stand.camera = main.CameraStream(None)
+    return local_client()
+
+
+def test_page_api_only_from_agent_page(page, monkeypatch):
+    assert page.get("/api/state").status_code == 403            # нет заголовка страницы агента
+    assert page.get("/api/state", headers=PAGE).status_code == 200
+    remote = TestClient(main.app, base_url="http://localhost:9000", client=("10.0.0.5", 50000))
+    assert remote.get("/api/state", headers=PAGE).status_code == 404
+    # чужой сайт, чьё имя указывает на 127.0.0.1 (DNS rebinding): Host не localhost
+    rebind = TestClient(main.app, base_url="http://evil.example:9000", client=("127.0.0.1", 50000))
+    assert rebind.get("/api/state", headers=PAGE).status_code == 404
+    assert rebind.get("/").status_code == 404
+    assert page.post("/api/stands").status_code == 403
+    assert page.post("/flash", files={"file": ("a.sof", b"x")}).status_code == 403
+
+
+def test_devices_list_cameras_by_name_and_cables_with_fpga(page):
+    j = page.get("/api/devices", headers=PAGE).json()
+    assert [c["label"] for c in j["cameras"]] == ["USB Camera №1", "USB Camera №2", "HD Webcam"]
+    assert [c["name"] for c in j["cables"]] == ["USB-Blaster [1-1]", "USB-Blaster [1-2]"]
+    assert j["cables"][0]["devices"] == [{"id": "020F30DD", "name": "EP3C25/EP4CE22"}]
+
+
+def test_add_configure_and_delete_stand(page, stand):
+    r = page.post("/api/stands", headers=PAGE)
+    second = r.json()
+    # стенду 1 достаётся первый программатор, новому — первый свободный и первая свободная камера
+    assert second["no"] == 2 and second["path"] == "/2" and re.fullmatch(r"\d{6}", second["code"])
+    assert stand.cable == "USB-Blaster [1-1]" and second["cable"] == "USB-Blaster [1-2]"
+    assert second["camera"] == {"name": "USB Camera", "path": CAMS[0]["path"]}
+    assert second["jtag"] == ["020F30DD"] and stand.jtag == ["020F30DD"]   # какие ПЛИС на кабелях — запомнены
+
+    r = page.patch("/api/stands/1", headers=PAGE, json={"cable": "USB-Blaster [1-2]"})
+    assert r.status_code == 409 and "стенда 2" in r.json()["output"]
+    r = page.patch("/api/stands/1", headers=PAGE, json={"camera": {"name": "USB Camera", "path": CAMS[0]["path"]}})
+    assert r.status_code == 409
+    r = page.patch("/api/stands/1", headers=PAGE, json={"camera": {"name": "HD Webcam", "path": CAMS[2]["path"]}})
+    assert r.status_code == 200 and r.json()["jtag"] == ["020F30DD"]   # запомнили при добавлении стенда 2
+    r = page.patch("/api/stands/1", headers=PAGE, json={"cable": ""})
+    assert r.status_code == 422                               # стендов два — нужен свой программатор
+    r = page.patch("/api/stands/2", headers=PAGE, json={"cable": "USB-Blaster [1-2]", "camera": None})
+    assert r.json()["jtag"] == ["020F30DD"] and r.json()["camera"] is None
+
+    saved = json.loads(main.STANDS_FILE.read_text(encoding="utf-8"))
+    assert [(s["no"], s["cable"]) for s in saved["stands"]] == [(1, "USB-Blaster [1-1]"), (2, "USB-Blaster [1-2]")]
+    assert saved["stands"][0]["camera"]["name"] == "HD Webcam"
+
+    # после перезапуска агента — те же стенды
+    main.load_stands()
+    assert sorted(main.stands) == [1, 2] and main.stands[2].jtag == ["020F30DD"]
+    assert main.stands[1].camera.spec["path"] == CAMS[2]["path"]
+
+    main.stands[2].token_file.write_text("old-key\n")
+    assert page.delete("/api/stands/1", headers=PAGE).status_code == 409
+    assert page.delete("/api/stands/2", headers=PAGE).json()["ok"]
+    assert sorted(main.stands) == [1]
+    assert not (main.AGENT_TOKEN_FILE.parent / "agent-token-2").exists()
+
+
+def test_unpair_from_page(page, stand, tmp_path):
+    stand.token_file.write_text("test-token\n")
+    j = page.post("/api/stands/1/unpair", headers=PAGE).json()
+    assert not j["paired"] and re.fullmatch(r"\d{6}", j["code"]) and not stand.token_file.exists()
+    assert TestClient(main.app).get("/check", headers=AUTH).status_code == 401
+    stand.fixed_token = stand.token = "test-token"
+    assert page.post("/api/stands/1/unpair", headers=PAGE).status_code == 409
+
+
+def test_camera_found_by_port_then_by_name(stand, monkeypatch):
+    monkeypatch.setattr(main, "list_cameras", lambda: [dict(c) for c in CAMS])
+    monkeypatch.setattr(main.sys, "platform", "win32")
+    assert main.resolve_camera({"name": "HD Webcam", "path": CAMS[2]["path"]}) == (2, None)
+    # камеру переткнули в другой порт — находим по названию
+    assert main.resolve_camera({"name": "HD Webcam", "path": "usb#other-port"}) == (2, None)
+    # одинаковое название, но эта камера выбрана у другого стенда — её не берём
+    stand.camera = main.CameraStream({"name": "USB Camera", "path": CAMS[0]["path"]})
+    other = {"name": "USB Camera", "path": "usb#gone"}
+    assert main.resolve_camera(other) == (1, None)
+    assert main.resolve_camera(other, exclude={1})[0] is None
+    src, error = main.resolve_camera({"name": "Logitech C920", "path": "usb#gone"})
+    assert src is None and "«Logitech C920» не подключена" in error
+    assert main.resolve_camera({"index": "/dev/video2"}) == ("/dev/video2", None)
+
+
+def test_old_camera_index_matches_linux_device():
+    assert main.spec_matches({"index": 2}, {"index": "/dev/video2", "name": "cam", "path": "/dev/v4l/by-path/x"})
+    assert not main.spec_matches({"index": 0}, {"index": "/dev/video2", "name": "cam", "path": "x"})
+    assert main.spec_matches({"name": "a", "path": "USB#A"}, {"index": 5, "name": "b", "path": "usb#a"})
+
+
+def test_quartus_path_chosen_on_page(page, tmp_path, monkeypatch):
+    pgm = executable(tmp_path / "quartus_pgm_13", FAKE_PGM)
+    assert page.put("/api/quartus", headers=PAGE, json={"path": str(tmp_path / "nope")}).status_code == 422
+    assert page.put("/api/quartus", headers=PAGE, json={"path": f'"{pgm}"'}).json()["exists"]
+    assert main.QUARTUS == str(pgm)
+    assert json.loads(main.STANDS_FILE.read_text(encoding="utf-8"))["quartus_pgm"] == str(pgm)
+    # у установленного агента путь — в agent.env, как его записал установщик
+    env = tmp_path / "agent.env"
+    env.write_text("\ufeff# настройки\nQUARTUS_PGM=C:\\old\\quartus_pgm.exe\nLOCAL_UI=1\n", encoding="utf-8")
+    monkeypatch.setattr(main, "AGENT_CONFIG", str(env))
+    page.put("/api/quartus", headers=PAGE, json={"path": str(pgm)})
+    assert env.read_text(encoding="utf-8").splitlines() == ["# настройки", f"QUARTUS_PGM={pgm}", "LOCAL_UI=1"]
+
+
+def test_stand_address_opens_page_on_its_tab(page):
+    r = page.get("/2", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/#2"
+
+
+def test_broken_stands_file_falls_back_to_env(stand, monkeypatch):
+    main.STANDS_FILE.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(main, "CABLE", "USB-Blaster [USB-0]")
+    monkeypatch.setattr(main, "CAMERA_INDEX", "off")
+    main.load_stands()
+    assert list(main.stands) == [1] and main.stands[1].cable == "USB-Blaster [USB-0]"
+    assert main.stands[1].camera.spec is None

@@ -121,6 +121,45 @@ footer { text-align: center; color: var(--muted); font-size: 14px; padding: 4px 
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Вкладки стендов */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tab {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; border-radius: 999px;
+  border: 1px solid rgb(20 20 20 / 0.12); background: #fff; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer;
+  transition: all 0.2s var(--ease);
+}
+.tab:hover { border-color: var(--ink); }
+.tab[aria-selected=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
+.tab .dot { background: var(--busy-dot); }
+.tab[data-paired=true] .dot { background: var(--brand); }
+.tab.add { color: var(--brand-text); border-style: dashed; }
+.tab:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 5px var(--ink); }
+
+/* Поля выбора */
+.fields { margin-top: 20px; display: grid; gap: 16px; }
+.field { display: grid; gap: 6px; }
+.field > span { font-size: 14px; font-weight: 600; }
+.field .help { font-size: 13px; color: var(--muted); }
+.field .help.bad { color: var(--danger); }
+select, input[type=text] {
+  width: 100%; min-height: 48px; padding: 0 16px; border-radius: 16px; border: 1px solid rgb(20 20 20 / 0.2);
+  background: #fff; color: var(--ink); font: inherit; font-size: 15px;
+}
+select { appearance: none; padding-right: 44px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%23555a55' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 14px center; }
+select:focus-visible, input[type=text]:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgb(40 190 70 / 0.35); }
+select:disabled { background-color: var(--surface); cursor: default; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.row input[type=text] { flex: 1 1 280px; }
+.saved { font-size: 14px; color: var(--muted); }
+.saved.bad { color: var(--danger); font-weight: 600; }
+.btn-small { min-height: 40px; padding: 0 16px; font-size: 14px; }
+.btn-danger { background: #fff; color: var(--danger); border: 1px solid rgb(180 35 24 / 0.4); }
+.btn-danger:hover { border-color: var(--danger); background: var(--danger-soft); }
+.actions { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 12px; }
+.card.quiet { box-shadow: none; background: rgb(255 255 255 / 0.6); }
 </style>
 </head>
 <body>
@@ -130,18 +169,23 @@ footer { text-align: center; color: var(--muted); font-size: 14px; padding: 4px 
   <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol>
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></symbol>
   <symbol id="i-chip" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
   <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 </svg>
 
 <div class="wrap">
   <header>
     <img src="/static/tpu-mark.svg" alt="">
     <span class="wordmark">Board<span>Cast</span></span>
-    <span class="tag">Агент стенда</span>
+    <span class="tag">Агент стендов</span>
   </header>
 
   <div id="offline" class="offline" hidden>Агент не отвечает. Запустите его: Пуск → Агент BoardCast → Запустить агент.</div>
+
+  <nav id="tabs" class="tabs" role="tablist" aria-label="Стенды этого компьютера"></nav>
 
   <section id="hero" class="hero" data-state="waiting" aria-live="polite">
     <span class="pill"><span class="dot"></span><span id="state-text">Ждёт привязки</span></span>
@@ -158,8 +202,29 @@ footer { text-align: center; color: var(--muted); font-size: 14px; padding: 4px 
 
   <section class="card">
     <div class="card-head">
+      <span class="ico"><svg class="i"><use href="#i-plug"/></svg></span>
+      <div class="text"><h2 id="setup-title">Плата и камера стенда</h2><p class="sub">Что подключено к этому стенду. Выбор сохраняется сразу.</p></div>
+      <button id="refresh" class="btn btn-outline btn-small" type="button">Обновить списки</button>
+    </div>
+    <div class="fields">
+      <label class="field">
+        <span>Программатор (USB-Blaster)</span>
+        <select id="cable-select"></select>
+        <span id="cable-help" class="help"></span>
+      </label>
+      <label class="field">
+        <span>Камера</span>
+        <select id="camera-select"></select>
+        <span id="camera-help" class="help"></span>
+      </label>
+      <span id="setup-saved" class="saved" role="status"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
       <span class="ico"><svg class="i"><use href="#i-activity"/></svg></span>
-      <div class="text"><h2>Программатор</h2><p class="sub">Видит ли компьютер плату через USB-Blaster.</p></div>
+      <div class="text"><h2>Проверка стенда</h2><p class="sub">Видит ли компьютер плату через USB-Blaster и работает ли камера.</p></div>
       <button id="check" class="btn btn-primary" type="button">Проверить</button>
     </div>
     <div id="check-result" class="result" hidden>
@@ -189,7 +254,7 @@ footer { text-align: center; color: var(--muted); font-size: 14px; padding: 4px 
   <section class="card">
     <div class="card-head">
       <span class="ico"><svg class="i"><use href="#i-chip"/></svg></span>
-      <div class="text"><h2>Проверочная прошивка</h2><p class="sub">Прошить плату файлом .sof прямо здесь. Студенты прошивают через сайт.</p></div>
+      <div class="text"><h2>Проверочная прошивка</h2><p class="sub">Прошить плату этого стенда файлом .sof прямо здесь. Студенты прошивают через сайт.</p></div>
     </div>
     <div class="file">
       <input id="sof" type="file" accept=".sof">
@@ -206,51 +271,166 @@ footer { text-align: center; color: var(--muted); font-size: 14px; padding: 4px 
     </div>
   </section>
 
+  <section id="manage" class="card quiet">
+    <div class="card-head">
+      <div class="text"><h2 id="manage-title">Стенд 1</h2><p id="manage-sub" class="sub"></p></div>
+    </div>
+    <div class="actions">
+      <button id="unpair" class="btn btn-outline btn-small" type="button">Отвязать от сервера</button>
+      <button id="delete" class="btn btn-danger btn-small" type="button">Удалить стенд</button>
+      <span id="manage-msg" class="saved bad" role="status"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="ico"><svg class="i"><use href="#i-settings"/></svg></span>
+      <div class="text"><h2>Quartus Programmer</h2><p class="sub">Программа прошивки — общая для всех стендов этого компьютера. Для Cyclone III нужен Quartus II 13.1.</p></div>
+    </div>
+    <div class="fields">
+      <label class="field">
+        <span>Путь к quartus_pgm</span>
+        <div class="row">
+          <input id="quartus-path" type="text" list="quartus-found" spellcheck="false" autocomplete="off">
+          <datalist id="quartus-found"></datalist>
+          <button id="quartus-find" class="btn btn-outline btn-small" type="button">Найти</button>
+          <button id="quartus-save" class="btn btn-primary btn-small" type="button">Сохранить</button>
+        </div>
+        <span id="quartus-help" class="help"></span>
+      </label>
+    </div>
+  </section>
+
   <footer>Страница открывается только на этом компьютере. Агент работает в фоне — окно браузера можно закрыть.</footer>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+const PAGE = { 'X-Agent-Page': '1' };
+let state = null;          // /api/state: порт, адреса, стенды, quartus
+let devices = null;        // /api/devices: камеры и программаторы
+let current = Number(location.hash.slice(1)) || 1;
 let flashing = false;
 let busy = false;
 let cameraOn = false;
 let frameUrl = null;
 
-async function getJSON(url, options) {
-  const r = await fetch(url, { cache: 'no-store', ...options });
-  return [r.ok, await r.json().catch(() => ({}))];
+const stand = () => (state ? state.stands.find((s) => s.no === current) : null);
+const prefix = () => (current === 1 ? '' : `/${current}`);
+
+async function api(url, options = {}) {
+  const r = await fetch(url, { cache: 'no-store', ...options, headers: { ...PAGE, ...(options.headers || {}) } });
+  const j = await r.json().catch(() => ({}));
+  return [r.ok, j];
 }
 
-function setResult(prefix, ok, title) {
-  $(prefix + '-result').hidden = false;
-  $(prefix + '-result').classList.toggle('bad', !ok);
-  $(prefix + '-icon').setAttribute('href', ok ? '#i-check' : '#i-alert');
-  $(prefix + '-title').textContent = title;
+function jsonBody(method, body) {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+function setResult(prefixId, ok, title) {
+  $(prefixId + '-result').hidden = false;
+  $(prefixId + '-result').classList.toggle('bad', !ok);
+  $(prefixId + '-icon').setAttribute('href', ok ? '#i-check' : '#i-alert');
+  $(prefixId + '-title').textContent = title;
+}
+
+function errorText(j, fallback) {
+  return j.output || j.detail || fallback;
+}
+
+// Семейство ПЛИС по названию из quartus_pgm: чтобы было видно, какая плата на каком кабеле
+function family(name) {
+  const n = name.toUpperCase();
+  if (n.startsWith('EP3C')) return 'Cyclone III';
+  if (n.startsWith('EP4CE') || n.startsWith('EP4CGX')) return 'Cyclone IV';
+  if (/^5C[EGS]/.test(n)) return 'Cyclone V';
+  if (n.startsWith('10CL')) return 'Cyclone 10 LP';
+  if (n.startsWith('10M')) return 'MAX 10';
+  if (n.startsWith('EP2C')) return 'Cyclone II';
+  if (n.startsWith('EPM') || n.startsWith('5M')) return 'MAX II/V';
+  return '';
+}
+
+function deviceText(list) {
+  if (list === null || list === undefined) return '';
+  if (!list.length) return 'плата не отвечает';
+  return list.map((d) => {
+    const name = d.name.replaceAll('|', ' / ');
+    return family(d.name) ? `${family(d.name)}, ${name}` : name;
+  }).join('; ');
+}
+
+// ---------- Вкладки стендов ----------
+
+function renderTabs() {
+  const tabs = state.stands.map((s) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tab';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(s.no === current));
+    b.dataset.paired = String(s.paired);
+    b.title = s.paired ? 'Привязан к серверу' : 'Ждёт привязки';
+    b.innerHTML = '<span class="dot"></span>';
+    b.append(`Стенд ${s.no}`);
+    b.onclick = () => select(s.no);
+    return b;
+  });
+  if (state.stands.length < state.max_stands) {
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'tab add';
+    add.innerHTML = '<svg class="i"><use href="#i-plus"/></svg>';
+    add.append('Добавить стенд');
+    add.title = 'Ещё одна плата с камерой на этом компьютере';
+    add.onclick = addStand;
+    tabs.push(add);
+  }
+  $('tabs').replaceChildren(...tabs);
+}
+
+function select(no) {
+  if (no === current) return;
+  current = no;
+  history.replaceState(null, '', no === 1 ? '#' : `#${no}`);
+  stopCamera();
+  $('check-result').hidden = true;
+  $('flash-result').hidden = true;
+  $('manage-msg').textContent = '';
+  $('setup-saved').textContent = '';
+  render();
+}
+
+async function addStand() {
+  const [ok, j] = await api('/api/stands', { method: 'POST' });
+  if (!ok) {
+    alert(errorText(j, 'Не удалось добавить стенд'));
+    return;
+  }
+  await loadState();
+  select(j.no);
+  loadDevices(false);
 }
 
 // ---------- Привязка и адрес ----------
 
-async function updatePair() {
-  try {
-    const [, j] = await getJSON('/pair');
-    $('offline').hidden = true;
-    const paired = Boolean(j.paired);
-    $('hero').dataset.state = paired ? 'paired' : 'waiting';
-    $('state-text').textContent = paired ? 'Привязан к серверу' : 'Ждёт привязки';
-    $('hero-title').textContent = paired ? 'Стенд привязан к серверу' : 'Код привязки';
-    $('code').hidden = paired;
-    if (!paired && j.code) $('code').textContent = j.code.slice(0, 3) + ' ' + j.code.slice(3);
-    $('hero-hint').textContent = paired
-      ? 'Сервер BoardCast прошивает плату и включает камеру. Чтобы привязать стенд к другому серверу, удалите агент и установите заново.'
-      : 'Введите этот код на сайте BoardCast: Стенды → ⋯ → Добавить стенд. После пяти неверных попыток код сменится.';
-    const urls = (j.addresses || []).map((ip) => `http://${ip}:${j.port}`);
-    $('address').textContent = urls[0] || `http://<IP этого компьютера>:${j.port}`;
-    $('copy').hidden = !urls.length;
-    $('address-more').hidden = urls.length < 2;
-    $('address-more').textContent = 'Другие адреса этого компьютера: ' + urls.slice(1).join(', ');
-  } catch {
-    $('offline').hidden = false;
-  }
+function renderHero() {
+  const s = stand();
+  const paired = s.paired;
+  $('hero').dataset.state = paired ? 'paired' : 'waiting';
+  $('state-text').textContent = `Стенд ${s.no} · ` + (paired ? 'привязан к серверу' : 'ждёт привязки');
+  $('hero-title').textContent = paired ? `Стенд ${s.no} привязан к серверу` : `Код привязки стенда ${s.no}`;
+  $('code').hidden = paired;
+  if (!paired && s.code) $('code').textContent = s.code.slice(0, 3) + ' ' + s.code.slice(3);
+  $('hero-hint').textContent = paired
+    ? 'Сервер BoardCast прошивает плату и включает камеру этого стенда. Чтобы привязать стенд заново, нажмите «Отвязать от сервера» внизу страницы.'
+    : 'На сайте BoardCast: Стенды → ⋯ → Добавить стенд. Введите этот код и адрес ниже. После пяти неверных попыток код сменится.';
+  const urls = (state.addresses || []).map((ip) => `http://${ip}:${state.port}${s.path}`);
+  $('address').textContent = urls[0] || `http://<IP этого компьютера>:${state.port}${s.path}`;
+  $('copy').hidden = !urls.length;
+  $('address-more').hidden = urls.length < 2;
+  $('address-more').textContent = 'Другие адреса этого компьютера: ' + urls.slice(1).join(', ');
 }
 
 $('copy').onclick = async () => {
@@ -264,13 +444,132 @@ $('copy').onclick = async () => {
   setTimeout(() => (label.textContent = 'Скопировать'), 1600);
 };
 
-// ---------- Программатор ----------
+// ---------- Программатор и камера стенда ----------
+
+function option(value, text, { selected = false, disabled = false } = {}) {
+  const o = document.createElement('option');
+  o.value = value;
+  o.textContent = text;
+  o.selected = selected;
+  o.disabled = disabled;
+  return o;
+}
+
+function renderSetup() {
+  const s = stand();
+  $('setup-title').textContent = `Плата и камера стенда ${s.no}`;
+  const cableSel = $('cable-select');
+  const camSel = $('camera-select');
+  if (document.activeElement === cableSel || document.activeElement === camSel) return;   // не сбивать выбор
+
+  // программаторы
+  const several = state.stands.length > 1;
+  const cables = devices ? devices.cables : [];
+  const opts = [];
+  if (!s.cable) opts.push(option('', several ? '— выберите программатор —' : 'Единственный подключённый', { selected: true, disabled: several }));
+  let found = false;
+  for (const c of cables) {
+    const mine = c.name === s.cable;
+    found ||= mine;
+    const other = c.stand && c.stand !== s.no ? ` · у стенда ${c.stand}` : '';
+    const dev = deviceText(c.devices);
+    opts.push(option(c.name, c.name + (dev ? ` — ${dev}` : '') + other, { selected: mine, disabled: Boolean(other) }));
+  }
+  if (s.cable && !found) opts.push(option(s.cable, `${s.cable} — не подключён`, { selected: true }));
+  if (!several && s.cable) opts.push(option('', 'Единственный подключённый'));
+  cableSel.replaceChildren(...opts);
+  cableSel.disabled = !devices || s.busy;
+  const mineRow = cables.find((c) => c.name === s.cable);
+  let help = '';
+  let bad = false;
+  if (!devices) help = 'Ищем подключённые программаторы…';
+  else if (devices.cables_error) { help = `Программаторы не найдены. ${devices.cables_error.split('\n')[0]}`; bad = true; }
+  else if (s.cable && !found) { help = 'Этот программатор сейчас не подключён.'; bad = true; }
+  else if (mineRow && Array.isArray(mineRow.devices) && !mineRow.devices.length) { help = 'Программатор виден, но плата не отвечает — включите её питание.'; bad = true; }
+  else if (several && !s.cable) { help = 'У каждого стенда свой программатор — выберите, к какому подключена плата этого стенда.'; bad = true; }
+  else if (cables.length > 1) help = 'Рядом с программатором — какая ПЛИС на нём отвечает: по ней видно, где какая плата.';
+  $('cable-help').textContent = help;
+  $('cable-help').classList.toggle('bad', bad);
+
+  // камеры
+  const cams = devices ? devices.cameras : [];
+  const camOpts = [option('', 'Без камеры', { selected: !s.camera })];
+  let camFound = false;
+  cams.forEach((c, i) => {
+    const mine = c.stand === s.no;
+    camFound ||= mine;
+    const other = c.stand && c.stand !== s.no ? ` · у стенда ${c.stand}` : '';
+    camOpts.push(option(String(i), c.label + other, { selected: mine, disabled: Boolean(other) }));
+  });
+  if (s.camera && !camFound) camOpts.push(option('keep', `${s.camera_state.name || 'Выбранная камера'} — не подключена`, { selected: true }));
+  camSel.replaceChildren(...camOpts);
+  camSel.disabled = !devices;
+  const cs = s.camera_state || {};
+  let camHelp = '';
+  if (!devices) camHelp = 'Ищем подключённые камеры…';
+  else if (!cams.length) camHelp = 'Камеры не найдены. Подключите камеру и нажмите «Обновить списки».';
+  else if (!s.camera && cams.every((c) => c.stand)) camHelp = 'Все камеры уже у других стендов. Подключите ещё одну и нажмите «Обновить списки».';
+  else if (cs.running && cs.error) camHelp = cs.error;
+  else if (cs.mode) camHelp = `Режим: ${cs.mode}`;
+  $('camera-help').textContent = camHelp;
+  $('camera-help').classList.toggle('bad', Boolean(cs.running && cs.error));
+}
+
+async function saveStand(change) {
+  const no = current;
+  $('setup-saved').classList.remove('bad');
+  $('setup-saved').textContent = 'Сохраняем…';
+  const [ok, j] = await api(`/api/stands/${no}`, jsonBody('PATCH', change));
+  $('setup-saved').textContent = ok ? 'Сохранено' : errorText(j, 'Не удалось сохранить');
+  $('setup-saved').classList.toggle('bad', !ok);
+  await loadState();
+  await loadDevices(false);
+  if (ok && 'camera' in change && cameraOn) restartCamera();
+}
+
+$('cable-select').onchange = (e) => {
+  e.target.blur();   // пока список в фокусе, опрос его не перерисовывает
+  saveStand({ cable: e.target.value });
+};
+$('camera-select').onchange = (e) => {
+  e.target.blur();
+  const v = e.target.value;
+  if (v === 'keep') return;
+  const c = devices.cameras[Number(v)];
+  saveStand({ camera: v === '' ? null : { name: c.name, path: c.path } });
+};
+
+async function loadDevices(scan = true) {
+  if (scan) {
+    $('refresh').disabled = true;
+    $('refresh').innerHTML = '<svg class="i spin"><use href="#i-loader"/></svg>Ищем…';
+  }
+  try {
+    const [ok, j] = await api(`/api/devices${scan ? '' : '?scan=0'}`);
+    if (ok) {
+      if (!scan && devices) {
+        // без опроса JTAG: оставляем, какие ПЛИС отвечали при прошлом поиске
+        const old = Object.fromEntries(devices.cables.map((c) => [c.name, c.devices]));
+        j.cables.forEach((c) => (c.devices = old[c.name] ?? null));
+      }
+      devices = j;
+    }
+  } catch { /* агент недоступен — покажет баннер */ }
+  if (scan) {
+    $('refresh').disabled = false;
+    $('refresh').textContent = 'Обновить списки';
+  }
+  if (state) renderSetup();
+}
+$('refresh').onclick = () => loadDevices(true);
+
+// ---------- Проверка ----------
 
 function cameraText(j) {
   const s = j.camera_state || {};
-  if (j.camera === true) return 'работает';
-  if (j.camera === false) return 'ошибка' + (s.error ? `: ${s.error}` : '') + ' Попробуйте другой номер в CAMERA_INDEX (agent.env).';
-  return s.enabled ? 'включается, когда к стенду подключаются' : 'не настроена';
+  if (j.camera === true) return 'работает' + (s.name ? ` (${s.name})` : '');
+  if (j.camera === false) return 'ошибка' + (s.error ? `: ${s.error}` : '');
+  return s.enabled ? `${s.name || 'выбрана'} — включается, когда к стенду подключаются` : 'не выбрана';
 }
 
 $('check').onclick = async () => {
@@ -278,11 +577,11 @@ $('check').onclick = async () => {
   btn.disabled = true;
   btn.innerHTML = '<svg class="i spin"><use href="#i-loader"/></svg>Проверяем…';
   try {
-    const [, j] = await getJSON('/check');
+    const [, j] = await api(`${prefix()}/check`);
     const cables = j.cables || [];
     const powerless = Array.isArray(j.devices) && !j.devices.length;
-    setResult('check', j.ok, j.ok ? 'Плата готова к прошивке' : powerless ? 'Плата не отвечает' : 'Программатор не найден');
-    const facts = [['Кабель', cables.length ? cables.join(', ') : 'нет']];
+    setResult('check', j.ok, j.ok ? 'Плата готова к прошивке' : powerless ? 'Плата не отвечает' : cables.length ? 'Стенд не готов' : 'Программатор не найден');
+    const facts = [['Программатор', j.cable || (cables.length === 1 ? cables[0] : cables.length ? 'не выбран' : 'нет')]];
     if (Array.isArray(j.devices)) facts.push(['ПЛИС', j.devices.length ? j.devices.map((d) => `${d.name} (${d.id})`).join(', ') : 'не отвечает']);
     else if (cables.length && j.ok) facts.push(['ПЛИС', 'не опрашивалась: идёт прошивка']);
     facts.push(['Камера', cameraText(j)]);
@@ -377,45 +676,60 @@ async function readParts(reader) {
   }
 }
 
-async function watchVideo() {
-  while (cameraOn) {
-    const ctrl = new AbortController();
-    cameraAbort = ctrl;
+async function watchVideo(ctrl) {
+  while (cameraOn && cameraAbort === ctrl) {
     let error = null;
     try {
-      const r = await fetch('/video?fps=30&width=1280', { cache: 'no-store', signal: ctrl.signal });
+      const r = await fetch(`${prefix()}/video?fps=30&width=1280`, { cache: 'no-store', signal: ctrl.signal });
       if (r.ok) error = await readParts(r.body.getReader());
+      else if (r.status === 404) error = 'Камера для этого стенда не выбрана.';
       else error = (await r.json().catch(() => ({}))).detail || 'Камера недоступна';
     } catch {
-      if (!cameraOn) return;
+      if (ctrl.signal.aborted) return;
       error = 'Агент не отвечает';
     }
-    if (!cameraOn) return;
+    if (!cameraOn || ctrl.signal.aborted) return;
     cameraMessage(error ? `${error} Повторим через 3 секунды.` : 'Видео прервалось, переподключаемся…');
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 }
 
-$('camera-toggle').onclick = () => {
-  cameraOn = !cameraOn;
-  $('camera').hidden = !cameraOn;
-  $('camera-toggle').textContent = cameraOn ? 'Скрыть камеру' : 'Показать камеру';
+function startCamera() {
+  cameraOn = true;
+  $('camera').hidden = false;
+  $('camera-toggle').textContent = 'Скрыть камеру';
+  $('frame').removeAttribute('src');
+  cameraMessage('');
+  frameCount = 0;
+  clearInterval(fpsTimer);
+  fpsTimer = setInterval(() => {
+    $('camera-fps').textContent = `${frameCount} кадр/с`;
+    $('camera-fps').hidden = frameCount === 0;
+    frameCount = 0;
+  }, 1000);
+  const ctrl = new AbortController();
+  cameraAbort = ctrl;
+  watchVideo(ctrl);
+}
+
+function stopCamera() {
+  cameraOn = false;
+  $('camera').hidden = true;
+  $('camera-toggle').textContent = 'Показать камеру';
   clearInterval(fpsTimer);
   $('camera-fps').hidden = true;
-  if (cameraOn) {
-    frameCount = 0;
-    fpsTimer = setInterval(() => {
-      $('camera-fps').textContent = `${frameCount} кадр/с`;
-      $('camera-fps').hidden = frameCount === 0;
-      frameCount = 0;
-    }, 1000);
-    watchVideo();
-  } else if (cameraAbort) {
-    cameraAbort.abort();
-  }
-};
+  if (cameraAbort) cameraAbort.abort();
+  cameraAbort = null;
+}
 
-// ---------- Прошивка ----------
+function restartCamera() {
+  stopCamera();
+  startCamera();
+}
+
+$('camera-toggle').onclick = () => (cameraOn ? stopCamera() : startCamera());
+
+// ---------- Проверочная прошивка ----------
 
 function updateFlashButton() {
   const btn = $('flash');
@@ -439,9 +753,9 @@ $('flash').onclick = async () => {
   $('flash').disabled = true;
   $('flash').innerHTML = '<svg class="i spin"><use href="#i-loader"/></svg>Прошиваем…';
   try {
-    const [, j] = await getJSON('/flash', { method: 'POST', body: fd });
+    const [, j] = await api(`${prefix()}/flash`, { method: 'POST', body: fd });
     setResult('flash', j.ok, j.ok ? 'Плата прошита' : 'Не удалось прошить плату');
-    $('flash-output').textContent = j.output || '';
+    $('flash-output').textContent = j.output || j.detail || '';
     $('flash-details').open = !j.ok;
   } catch {
     setResult('flash', false, 'Агент не отвечает');
@@ -451,20 +765,111 @@ $('flash').onclick = async () => {
   updateFlashButton();
 };
 
-async function updateBusy() {
-  try {
-    const [, j] = await getJSON('/status');
-    busy = Boolean(j.busy);
-  } catch {
-    busy = false;
+// ---------- Управление стендом ----------
+
+function renderManage() {
+  const s = stand();
+  $('manage-title').textContent = `Стенд ${s.no}`;
+  $('manage-sub').textContent = s.no === 1
+    ? 'Стенд 1 — основной: его адрес без номера в конце. Его можно отвязать от сервера, но не удалить.'
+    : `Адрес стенда заканчивается на /${s.no}. Удаление убирает стенд с этого компьютера вместе с его ключом.`;
+  $('unpair').hidden = !s.paired;
+  $('unpair').disabled = s.fixed_token;
+  $('delete').hidden = s.no === 1;
+  $('manage').hidden = $('unpair').hidden && $('delete').hidden;   // стенду 1 без привязки делать здесь нечего
+}
+
+$('unpair').onclick = async () => {
+  const s = stand();
+  if (!confirm(`Отвязать стенд ${s.no} от сервера?\n\nСайт перестанет им управлять. Чтобы подключить снова, удалите стенд на сайте и добавьте заново с новым кодом.`)) return;
+  const [ok, j] = await api(`/api/stands/${s.no}/unpair`, { method: 'POST' });
+  $('manage-msg').textContent = ok ? '' : errorText(j, 'Не удалось отвязать');
+  loadState();
+};
+
+$('delete').onclick = async () => {
+  const s = stand();
+  if (!confirm(`Удалить стенд ${s.no} с этого компьютера?\n\nЕго ключ будет удалён. Если стенд добавлен на сайте, удалите его и там.`)) return;
+  const [ok, j] = await api(`/api/stands/${s.no}`, { method: 'DELETE' });
+  if (!ok) {
+    $('manage-msg').textContent = errorText(j, 'Не удалось удалить');
+    return;
   }
+  await loadState();
+  select(1);
+  loadDevices(false);
+};
+
+// ---------- Quartus ----------
+
+function renderQuartus(info) {
+  if (document.activeElement !== $('quartus-path')) $('quartus-path').value = info.path || '';
+  $('quartus-help').textContent = info.exists ? 'Файл найден.' : 'Файл не найден — без него прошивать нельзя. Нажмите «Найти» или укажите путь вручную.';
+  $('quartus-help').classList.toggle('bad', !info.exists);
+}
+
+$('quartus-find').onclick = async () => {
+  const btn = $('quartus-find');
+  btn.disabled = true;
+  const [ok, j] = await api('/api/quartus');
+  btn.disabled = false;
+  if (!ok) return;
+  $('quartus-found').replaceChildren(...j.found.map((p) => option(p, p)));
+  if (!j.found.length) {
+    $('quartus-help').textContent = 'В обычных папках Quartus не найден. Установите Quartus Prime Programmer или укажите путь вручную.';
+    $('quartus-help').classList.add('bad');
+    return;
+  }
+  if (!j.exists) $('quartus-path').value = j.found[j.found.length - 1];
+  $('quartus-help').textContent = `Найдено: ${j.found.length}. Выберите из списка в поле (двойной щелчок) и нажмите «Сохранить».`;
+  $('quartus-help').classList.remove('bad');
+  $('quartus-path').focus();
+};
+
+$('quartus-save').onclick = async () => {
+  const [ok, j] = await api('/api/quartus', jsonBody('PUT', { path: $('quartus-path').value }));
+  if (ok) renderQuartus(j);
+  else {
+    $('quartus-help').textContent = errorText(j, 'Не удалось сохранить');
+    $('quartus-help').classList.add('bad');
+  }
+  if (ok) loadDevices(true);
+};
+
+// ---------- Обновление ----------
+
+function render() {
+  if (!state) return;
+  if (!stand()) {
+    current = 1;
+    history.replaceState(null, '', '#');
+  }
+  renderTabs();
+  renderHero();
+  renderSetup();
+  renderManage();
+  busy = stand().busy;
   updateFlashButton();
 }
 
-updatePair();
-setInterval(updatePair, 3000);
-updateBusy();
-setInterval(updateBusy, 1000);
+async function loadState() {
+  try {
+    const [ok, j] = await api('/api/state');
+    if (!ok) throw new Error();
+    $('offline').hidden = true;
+    const first = !state;
+    state = j;
+    render();
+    if (first) renderQuartus(j.quartus);
+  } catch {
+    $('offline').hidden = false;
+  }
+}
+
+window.addEventListener('hashchange', () => select(Number(location.hash.slice(1)) || 1));
+
+loadState().then(() => loadDevices(true));
+setInterval(loadState, 2000);
 </script>
 </body>
 </html>

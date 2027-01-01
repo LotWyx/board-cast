@@ -336,7 +336,7 @@ export const mockApi: BoardCastApi = {
             ? {
                 kind: 'error',
                 message:
-                  'Не удалось открыть камеру 0. Проверьте подключение камеры, занятость другой программой и значение CAMERA_INDEX.',
+                  'Не удалось открыть камеру «USB Camera». Проверьте, что она подключена и не занята другой программой (или другим стендом).',
                 retrying: false,
               }
             : { kind: 'live', level: VIDEO_LEVELS[0], reduced: false },

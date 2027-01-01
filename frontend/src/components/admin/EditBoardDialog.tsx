@@ -94,7 +94,7 @@ export function EditBoardDialog({
               inputMode="url"
               autoComplete="off"
               spellCheck={false}
-              error={touched && !urlOk ? 'Адрес вида http://10.0.0.17:9000' : undefined}
+              error={touched && !urlOk ? 'Адрес вида http://10.0.0.17:9000 (второй стенд компьютера — …:9000/2)' : undefined}
             />
             {!(touched && !urlOk) && (
               <p className="mt-2 text-sm text-muted">Тот же агент по новому адресу — например, если сменился IP.</p>

@@ -5,8 +5,9 @@
 ;   iscc /DAppVersion=1.0.0 integration_FGPA\windows\installer.iss
 ; Установщик — в dist\boardcast-agent-setup-<версия>.exe.
 ;
-; Один стенд на компьютер: агент слушает порт 9000 и прошивает единственный подключённый USB-Blaster.
-; Что делает: спрашивает IP сервера, камеру и путь к quartus_pgm.exe; пишет их в
+; Один агент на компьютер, порт 9000. Плат с камерами может быть несколько: стенды, их USB-Blaster
+; и камеры настраиваются на странице агента (стенд 1 — http://<IP>:9000, стенд 2 — http://<IP>:9000/2).
+; Что делает: спрашивает IP сервера и путь к quartus_pgm.exe; пишет их в
 ; %ProgramData%\BoardCast\Agent\agent.env; разрешает порт 9000 в брандмауэре только для сервера
 ; (или для локальной сети); запускает агента при входе в Windows (ярлык в «Автозагрузке» —
 ; не служба: из служб Windows часто не даёт доступа к камере). Пока агент не привязан,
@@ -15,7 +16,7 @@
 ;
 ; Без вопросов, например на все компьютеры класса (значения по умолчанию — в скобках):
 ;   boardcast-agent-setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /SERVER=192.168.0.10
-;     /CAMERA=0 /QUARTUS="C:\...\quartus_pgm.exe" (найдётся сам)
+;     /QUARTUS="C:\...\quartus_pgm.exe" (найдётся сам) /CAMERA=off (камера стенда 1 по номеру; по умолчанию первая)
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -62,7 +63,7 @@ Filename: "{app}\agent-page.url"; Section: "InternetShortcut"; Key: "URL"; Strin
 [Icons]
 Name: "{commonstartup}\Агент BoardCast"; Filename: "{app}\{#AppExe}"; Parameters: "--open"
 Name: "{group}\Запустить агент"; Filename: "{app}\{#AppExe}"; Parameters: "--open"
-Name: "{group}\Страница агента (код привязки)"; Filename: "{app}\agent-page.url"
+Name: "{group}\Страница агента (стенды и коды привязки)"; Filename: "{app}\agent-page.url"
 Name: "{group}\Настройки и журнал"; Filename: "{#DataDir}"
 Name: "{group}\Удалить агент"; Filename: "{uninstallexe}"
 
@@ -137,11 +138,11 @@ begin
   StringChangeEx(Result, ' ', '', True);
 end;
 
+{ Камера стенда 1 по номеру — только из параметра /CAMERA= (установка без вопросов); обычно камеры
+  выбираются из списка на странице агента }
 function CameraValue: String;
 begin
-  Result := Lowercase(Trim(SettingsPage.Values[1]));
-  if Result = '' then
-    Result := 'off';
+  Result := Lowercase(Trim(ExpandConstant('{param:CAMERA|}')));
 end;
 
 { Значение поля: параметр командной строки /NAME=…, иначе ответ прошлой установки, иначе по умолчанию }
@@ -155,14 +156,12 @@ end;
 procedure InitializeWizard;
 begin
   SettingsPage := CreateInputQueryPage(wpSelectDir,
-    'Настройки агента', 'Сервер и камера',
-    'К компьютеру подключается одна плата: агент работает на порту {#AgentPort} и прошивает ' +
-    'единственный подключённый USB-Blaster. Настройки можно поменять позже в файле agent.env ' +
-    '(Пуск → Агент BoardCast → Настройки и журнал).');
+    'Настройки агента', 'Сервер BoardCast',
+    'Агент работает на порту {#AgentPort}. Платы и камеры настраиваются после установки на странице ' +
+    'агента (Пуск → Агент BoardCast → Страница агента): если к компьютеру подключено несколько плат, ' +
+    'добавьте там стенд для каждой и выберите его USB-Blaster и камеру из списка.');
   SettingsPage.Add('IP-адрес сервера BoardCast (пусто — принимать запросы со всей локальной сети):', False);
-  SettingsPage.Add('Камера: номер (0 — первая, 1 — вторая) или off, если камеры нет:', False);
   SettingsPage.Values[0] := Setting('SERVER', 'Server', '');
-  SettingsPage.Values[1] := Setting('CAMERA', 'Camera', '0');
 
   QuartusPage := CreateInputFilePage(SettingsPage.ID,
     'Quartus Programmer', 'Где находится quartus_pgm.exe',
@@ -178,36 +177,17 @@ end;
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'Server', ServerAddress);
-  SetPreviousData(PreviousDataKey, 'Camera', CameraValue);
   SetPreviousData(PreviousDataKey, 'Quartus', Trim(QuartusPage.Values[0]));
-end;
-
-function IsDigits(const S: String): Boolean;
-var
-  I: Integer;
-begin
-  Result := S <> '';
-  for I := 1 to Length(S) do
-    if (S[I] < '0') or (S[I] > '9') then
-      Result := False;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if CurPageID = SettingsPage.ID then
-  begin
-    if (CameraValue <> 'off') and not IsDigits(CameraValue) then
-    begin
-      SuppressibleMsgBox('Камера — номер (0, 1, …) или off.', mbError, MB_OK, IDOK);
-      Result := False;
-    end;
-  end
-  else if CurPageID = QuartusPage.ID then
+  if CurPageID = QuartusPage.ID then
   begin
     if not FileExists(Trim(QuartusPage.Values[0])) then
       Result := SuppressibleMsgBox('Файл quartus_pgm.exe не найден. Без него агент не сможет прошивать плату.' + #13#10#13#10 +
-        'Продолжить установку? Путь можно будет указать позже в agent.env.', mbConfirmation, MB_YESNO, IDYES) = IDYES;
+        'Продолжить установку? Путь можно будет указать позже на странице агента.', mbConfirmation, MB_YESNO, IDYES) = IDYES;
   end;
 end;
 
@@ -225,14 +205,18 @@ procedure WriteConfig;
 var
   Lines: TArrayOfString;
 begin
-  SetArrayLength(Lines, 7);
+  SetArrayLength(Lines, 6);
   Lines[0] := '# Настройки агента BoardCast. Записаны установщиком; после правки перезапустите агент';
   Lines[1] := '# (завершите boardcast-agent.exe в диспетчере задач, затем Пуск → Агент BoardCast → Запустить агент).';
-  Lines[2] := '# Одна плата на компьютер: порт {#AgentPort}, единственный подключённый USB-Blaster.';
+  Lines[2] := '# Стенды (платы, их USB-Blaster и камеры) настраиваются на странице агента и хранятся в stands.json.';
   Lines[3] := 'QUARTUS_PGM=' + Trim(QuartusPage.Values[0]);
-  Lines[4] := 'CAMERA_INDEX=' + CameraValue;
-  Lines[5] := '# локальная страница с кодом привязки и проверкой программатора: только с этого компьютера';
-  Lines[6] := 'LOCAL_UI=1';
+  Lines[4] := '# локальная страница: стенды, коды привязки, проверка — только с этого компьютера';
+  Lines[5] := 'LOCAL_UI=1';
+  if CameraValue <> '' then
+  begin
+    SetArrayLength(Lines, 7);
+    Lines[6] := 'CAMERA_INDEX=' + CameraValue;
+  end;
   if not SaveStringsToUTF8File(ExpandConstant('{#DataDir}\agent.env'), Lines, False) then
     SuppressibleMsgBox('Не удалось записать настройки в ' + ExpandConstant('{#DataDir}\agent.env'), mbError, MB_OK, IDOK);
 end;

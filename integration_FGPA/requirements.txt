@@ -2,3 +2,5 @@ fastapi==0.162.0
 uvicorn==0.54.0
 python-multipart==0.0.20
 opencv-python-headless==5.1.0.95
+# список камер с названиями (DirectShow) — только в Windows; в Linux агент читает /sys сам
+cv2-enumerate-cameras==1.4.0; sys_platform == "win32"
